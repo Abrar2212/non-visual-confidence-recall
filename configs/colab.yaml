@@ -1,0 +1,7 @@
+# Google Colab. Data is read from Drive; results (incl. memory.db) stay on local disk while running
+# because SQLite on a Drive mount is slow and fragile. notebooks/colab_runs.ipynb copies them back.
+extends: base.yaml
+paths:
+  data: /content/drive/MyDrive/FYDP_data
+  results: /content/results
+  models: /content/drive/MyDrive/FYDP_models

@@ -1,7 +1,7 @@
 # PROGRESS.md: work done on the FYDP v2 codebase so far
 
 Last updated: 2026-11-29. Status: **code complete for synthetic data; waiting for real recordings (Dec 1–5).**
-Nothing has been pushed to GitHub yet (see section 6).
+Code is on GitHub (private repo, `main`); see section 6.
 
 ---
 
@@ -77,7 +77,23 @@ Commits: `f847499` (team CLAUDE.md + Project.md), `9197275` (pipeline), `93e486c
 
 Implemented decisions 2, 5, 11 and 12 (object-word match for VERIFY's newer photos, present/past tense
 person questions, off-topic keywords first, retrieval tuned on S01 with held-out Recall@2/MRR).
-Synthetic data and `golden_results/` regenerated; 119 tests pass.
+Synthetic data and `golden_results/` regenerated; 119 tests pass. Commit `cc24750`.
+
+### Step 5: Merged and pushed
+
+`claude-md-spec` merged into `main` (`aeaf04d`) and pushed to GitHub with tags `pre-restructure` and
+`v2-structured`. The GitHub repo is private.
+
+### Step 6: `requirements-lock.txt`
+
+Made from a clean venv (Python 3.13.7, Windows; no Python 3.11 on this PC) with the project, `requirements.txt`
+and `requirements-models.txt` installed. All 119 tests pass inside that venv. Notes:
+- An unpinned fresh install pulls scikit-learn 1.9 / numpy 2.5 / pandas 3.1. Those pass the unit tests but
+  change which classifier wins on synthetic data, so the e2e test fails. The lock therefore pins the core
+  libraries to the versions the code was tested with (scikit-learn 1.8.0, pandas 2.3.3, scipy 1.17.0).
+- numpy 2.4.0 (the installed version) is yanked upstream, so the lock uses 2.4.6; all tests still pass.
+- `pywin32`, `pypiwin32` and `comtypes` (from pyttsx3) are marked Windows-only so Colab can install the lock.
+- Not tried yet on Python 3.11 or on Colab.
 
 ---
 
@@ -148,7 +164,6 @@ python scripts/demo.py --config configs/synthetic.yaml --qid S01_Q03 --no-speak
 | Run both notebooks for the first time (Unsloth/TRL argument names may need fixing) | Weeks 2–3 |
 | Report files from the CLAUDE.md output mapping: `.md` matrices, `router_confusion.png`, `accuracy_by_type.png`, `confusion_*.png`, `feature_importance_<vlm>.csv`, `reliance.md` (numbers already exist as CSV) | Weeks 5–7 |
 | Demo `--listen N` (microphone); today the demo takes `--question` or `--wav` | Week 6 |
-| `requirements-lock.txt` (`pip freeze` on the work PC) | Week 0 |
 | Chapter 4 update | Week 7 |
 
 ---
@@ -157,13 +172,13 @@ python scripts/demo.py --config configs/synthetic.yaml --qid S01_Q03 --no-speak
 
 | Ref | Points to |
 |---|---|
-| `origin/main` (GitHub) | `6fc645e` Initial commit: **nothing pushed yet** |
-| local `main`, tag `v2-structured` | `7464089` restructure merged |
-| branch `claude-md-spec` | `342a3c7`, 4 commits ahead of `main`: the CLAUDE.md alignment |
-| tag `pre-restructure` | `6fc645e` |
+| `main` = `origin/main` (GitHub, private) | latest commit on `main` (pushed) |
+| tag `v2-structured` | `7464089` restructure merged |
+| tag `pre-restructure` | `6fc645e` initial commit |
+| branches `restructure`, `claude-md-spec` | merged into `main` (local only) |
 
-To publish: merge `claude-md-spec` into `main`, push `main` with tags, then on Colab and the demo laptop
-run `git pull` and `pip install -e .`. `golden_results/` is gitignored, so recreate it on each machine
-by copying a known-good `demo_results/`; until then the end-to-end test is skipped.
+On Colab and the demo laptop: `git pull`, then `pip install -r requirements-lock.txt` and
+`pip install -e . --no-deps`. `golden_results/` is gitignored, so recreate it on each machine by copying a
+known-good `demo_results/`; until then the end-to-end test is skipped.
 
 Code map: `CLAUDE.md` §7. Purpose and research questions: `Project.md`. Setup and commands: `README.md`.

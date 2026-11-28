@@ -19,6 +19,8 @@ pip install -r requirements-models.txt     # optional: speech for the live demo
 ollama pull qwen3-vl:4b-instruct && ollama pull gemma3:4b
 ```
 
+Same versions the tests passed with: `pip install -r requirements-lock.txt` then `pip install -e . --no-deps`.
+
 **Colab:** `notebooks/colab_runs.ipynb` (runs), `notebooks/finetune_qwen3vl.ipynb` (LoRA → GGUF → Ollama).
 
 ## Check that it works (no GPU, no network)

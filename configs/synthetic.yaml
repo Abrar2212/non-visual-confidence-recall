@@ -1,0 +1,23 @@
+# Synthetic end-to-end run with mock models (no GPU, no network). scripts/run_synthetic.py
+extends: base.yaml
+paths:
+  data: ../demo_data
+  results: ../demo_results
+  models: ../models
+models:
+  captioner:
+    name: mock-captioner
+    type: mock
+    skill: 0.9
+  answerers:
+    - name: mock-strong
+      type: mock
+      skill: 0.85
+    - name: mock-weak
+      type: mock
+      skill: 0.55
+reliability:
+  outer_folds: 3            # 6 synthetic sessions
+  inner_folds: 2
+evaluation:
+  bootstrap: 200

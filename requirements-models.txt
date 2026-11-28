@@ -1,0 +1,5 @@
+# Optional: live speech for scripts/demo.py.
+# VLMs are served by Ollama (or vLLM) through its OpenAI-compatible API, called with `requests`
+# (already in requirements.txt), so no extra client package is needed.
+faster-whisper>=1.0
+pyttsx3>=2.90

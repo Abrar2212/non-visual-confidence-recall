@@ -1,0 +1,29 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+*.egg-info/
+.pytest_cache/
+.env
+.venv
+env/
+venv/
+ENV/
+
+# Project data and outputs (leading slash: don't ignore src/fydp/data or src/fydp/models)
+/data/
+/results/
+/models/
+/demo_data/
+/demo_results/
+/golden_results/
+
+# OS
+Thumbs.db
+Desktop.ini
+.DS_Store
+
+# IDE
+.vscode/
+.idea/

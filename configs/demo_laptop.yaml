@@ -1,0 +1,6 @@
+# Demo laptop: local copies of data/results/models next to the repo.
+extends: base.yaml
+paths:
+  data: ../data
+  results: ../results
+  models: ../models

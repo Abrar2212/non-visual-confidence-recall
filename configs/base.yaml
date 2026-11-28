@@ -1,0 +1,86 @@
+# Every shared setting lives here. Device files (pc / colab / demo_laptop / synthetic) say
+# `extends: base.yaml` and set only `paths:` plus truly device-specific values.
+# Merge rule: nested dicts merge key by key; lists and scalars replace.
+seed: 42
+
+capture:
+  ipcam_url: null          # set per device, e.g. http://<phone-ip>:8080/shot.jpg (IP Webcam app)
+  interval_s: 5
+  timeout_s: 10
+
+quality:
+  blur_ref: 150.0          # Laplacian variance treated as fully sharp
+  min_quality: 0.15        # below this a photo is unusable: not indexed, its evidence is dropped
+  dedup_hamming: 6         # pHash distance to the previous kept photo that counts as a duplicate
+
+augment:                   # p1_build_db.py --augment
+  fraction: 0.2
+  kinds: [blur, dark, bright, noise]
+
+ground_truth:
+  evidence_window_s: 60    # photos from the event until this many seconds later are evidence
+  stale_s: 1800            # tag "stale" when the event is older than this at ask time
+
+models:
+  captioner:
+    name: qwen3vl-8b-captioner
+    type: openai_compat
+    model: qwen3-vl:8b
+    base_url: http://localhost:11434/v1
+    timeout_s: 180
+    temperature: 0.0
+    max_tokens: 256
+  answerers:               # a list, so a device file replaces it wholesale
+    - name: qwen3vl-8b
+      type: openai_compat
+      model: qwen3-vl:8b
+      base_url: http://localhost:11434/v1
+      timeout_s: 180
+      temperature: 0.0
+      max_tokens: 256
+
+retrieval:                 # defaults; p1_tune_retrieval.py writes the tuned choice to results/p1
+  method: bm25
+  k: 3
+  kw_boost: 0.5
+  recency_w: 0.1
+  recency_tau_min: 30
+  grid:
+    method: [tfidf, bm25]
+    kw_boost: [0.0, 0.5, 1.0]
+    recency_w: [0.0, 0.1, 0.3]
+    recency_tau_min: [10, 60]
+
+answering:
+  k_verify: 6              # photos used by the verify stage (initial stage uses retrieval.k)
+  n_reask: 2
+
+reliability:
+  outer_folds: 5           # GroupKFold by session
+  inner_folds: 3
+  classifiers: [logreg, rf, gb, svm, knn]
+
+controller:
+  grid_step: 0.05
+  utility:
+    answer_correct: 1.0
+    answer_wrong: -2.0
+    qualify_correct: 0.6
+    qualify_wrong: -0.5
+    abstain: 0.0
+    verify_cost: 0.1
+
+evaluation:
+  ece_bins: 10
+  bootstrap: 1000
+
+speech:
+  whisper_model: small
+  tts_rate: 175
+
+synthetic:                 # scripts/make_synthetic.py
+  n_sessions: 6
+  duration_min: 30
+  photo_every_s: 30
+  questions_per_session: 12
+  degrade_fraction: 0.15

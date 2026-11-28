@@ -9,9 +9,10 @@ import json
 import sqlite3
 from pathlib import Path
 
+from fydp.data.ground_truth import object_vocabulary, subject_of
 from fydp.db import store
 from fydp.db.store import Photo, Question
-from fydp.memory.retrieval import RetrievalParams, load_params, matches, rank
+from fydp.memory.retrieval import RetrievalParams, load_params, mentions, rank
 from fydp.models.base import VLMClient
 from fydp.models.registry import build_answerers
 from fydp.paths import Paths
@@ -40,13 +41,14 @@ def memory_ranked(con: sqlite3.Connection, q: Question, params: RetrievalParams)
     return rank(store.load_photos(con, q.session_id, before_t=q.query_time), q.text, q.query_time, params)
 
 
-def verify_photos(ranked: Scored, stage: dict, k: int, newer_cap: int, question: str) -> Scored:
-    """Memory VERIFY evidence: newer matching photos after the current evidence photo (newest first) + top-2K."""
+def verify_photos(ranked: Scored, stage: dict, k: int, newer_cap: int, subject: str | None) -> Scored:
+    """Memory VERIFY evidence: newer photos whose caption names the question's script object, taken after the
+    current evidence photo (newest first), + the top-2K photos. No subject -> top-2K only."""
     ev = evidence_photo(stage)
     ev_t = ev["t"] if ev else float("-inf")
     top = ranked[:2 * k]
     in_top = {p.photo_id for p, _ in top}
-    newer = sorted(((p, s) for p, s in ranked if p.photo_id not in in_top and p.t > ev_t and matches(question, p.caption)),
+    newer = sorted(((p, s) for p, s in ranked if p.photo_id not in in_top and p.t > ev_t and mentions(p.caption, subject)),
                    key=lambda ps: (-ps[0].t, ps[0].photo_id))[:newer_cap]
     return newer + top
 
@@ -57,8 +59,11 @@ def scene_frame(paths: Paths, ref: str, q: Question, qc: dict, sorted_blur: list
 
 
 def answer_question(client: VLMClient, con: sqlite3.Connection, q: Question, cfg: dict, params: RetrievalParams,
-                    sorted_blur: list[float], verify: bool = True) -> dict:
-    """Both stages of one question (the verify stage is stored even when the initial p would not need it)."""
+                    sorted_blur: list[float], verify: bool = True, vocab: set[str] = frozenset()) -> dict:
+    """Both stages of one question (the verify stage is stored even when the initial p would not need it).
+
+    `vocab` = the session script's object/person names, used to find the question's subject for VERIFY.
+    """
     paths, a = Paths.from_config(cfg), cfg["answering"]
     record = {"question_id": q.question_id, "source_id": q.source_id, "session_id": q.session_id,
               "question": q.text, "query_time": q.query_time, "route": route(q.text), "skip_verify": not verify,
@@ -73,7 +78,8 @@ def answer_question(client: VLMClient, con: sqlite3.Connection, q: Question, cfg
         ranked = memory_ranked(con, q, params)
         record["initial"] = run_calls(client, q, ranked[:params.k], True, a)
         if verify:
-            wider = verify_photos(ranked, record["initial"], params.k, a["verify_newer_cap"], q.text)
+            subject = subject_of(q.text, set(vocab))
+            wider = verify_photos(ranked, record["initial"], params.k, a["verify_newer_cap"], subject)
             record["verify"] = run_calls(client, q, wider, True, a)
     return record
 
@@ -98,6 +104,7 @@ def run_models(cfg: dict, limit: int | None = None, skip_verify: bool = False, f
     try:
         questions = store.load_questions(con)[:limit]
         sorted_blur = store.blur_values(con)
+        vocab = {sid: object_vocabulary(paths, sid) for sid in {q.session_id for q in questions}}
         for client in build_answerers(cfg):
             out = paths.answers(client.name)
             out.parent.mkdir(parents=True, exist_ok=True)
@@ -107,7 +114,8 @@ def run_models(cfg: dict, limit: int | None = None, skip_verify: bool = False, f
             todo = [q for q in questions if q.question_id not in done]
             with open(out, "a", encoding="utf-8") as f:
                 for i, q in enumerate(todo, 1):
-                    f.write(json.dumps(answer_question(client, con, q, cfg, params, sorted_blur, not skip_verify)) + "\n")
+                    f.write(json.dumps(answer_question(client, con, q, cfg, params, sorted_blur, not skip_verify,
+                                                            vocab[q.session_id])) + "\n")
                     f.flush()  # resumable after a Colab disconnect
                     print(f"  {client.name}: {i}/{len(todo)}", end="\r", flush=True)
             print()

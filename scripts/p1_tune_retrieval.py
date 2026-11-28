@@ -1,4 +1,4 @@
-"""Phase 1: grid-search retrieval (Recall@K, MRR) and save the best settings."""
+"""Phase 1: grid-search retrieval on retrieval.tune_sessions; report Recall@K/MRR on the held-out sessions."""
 import argparse
 from pathlib import Path
 
@@ -13,8 +13,8 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--config", default=str(DEFAULT_CONFIG))
     args = ap.parse_args()
-    table, best = tune(load_config(args.config))
-    print(table.sort_values(["recall_at_k", "mrr"], ascending=False).head(5).to_string(index=False))
+    held, best = tune(load_config(args.config))
+    print(held.round(3).to_string(index=False))
     print(f"best: {best}")
 
 

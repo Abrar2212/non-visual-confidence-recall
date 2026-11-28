@@ -125,6 +125,11 @@ class Paths:
         return self.phase(1) / "retrieval_tuning.csv"
 
     @property
+    def retrieval_heldout(self) -> Path:
+        """Recall@K / MRR of the chosen setting on the tune and held-out sessions."""
+        return self.phase(1) / "retrieval_heldout.csv"
+
+    @property
     def best_retrieval(self) -> Path:
         """Chosen retrieval settings (used by phase 2 and the demo)."""
         return self.phase(1) / "best_retrieval.json"

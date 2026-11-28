@@ -10,6 +10,14 @@ from fydp.pipeline.router import question_kind, route
     ("Is the bottle open?", "memory"),
     ("Was Rafi here?", "memory"),
     ("Did Nadia come in?", "memory"),
+    ("Is Rafi here?", "memory"),
+    ("Is anyone with me?", "memory"),
+    ("What time is it?", "off-topic"),
+    ("What's the date today?", "off-topic"),
+    ("Did I miss the news?", "off-topic"),      # off-topic words win over "did"
+    ("Tell me about Paris", "off-topic"),
+    ("Who is the president?", "off-topic"),
+    ("Explain this to me", "off-topic"),        # ... and over scene words
     ("What is in front of me?", "scene"),
     ("What is this?", "scene"),
     ("Can you read this label?", "scene"),

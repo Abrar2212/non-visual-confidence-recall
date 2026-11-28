@@ -4,6 +4,7 @@ import math
 
 from fydp.db.store import Photo, Question
 from fydp.models.base import VLMClient
+from fydp.memory.retrieval import mentions
 from fydp.pipeline.answering import run_calls, verify_photos
 from fydp.reliability import features
 from fydp.reliability.features import FEATURES, build_feature_table, stage_features
@@ -20,7 +21,8 @@ class FakeClient(VLMClient):
 
 
 def _photos(n: int = 6) -> list[tuple[Photo, float]]:
-    return [(Photo(f"p{i}", "S01", 60.0 * i, "unused.jpg", quality=0.5, image_quality=0.1 * i, caption="keys on sofa"),
+    captions = ["keys on sofa"] * (n - 1) + ["a sofa"]  # the newest photo does not show the keys
+    return [(Photo(f"p{i}", "S01", 60.0 * i, "unused.jpg", quality=0.5, image_quality=0.1 * i, caption=captions[i]),
              2.0 - 0.3 * i) for i in range(n)]
 
 
@@ -29,7 +31,7 @@ def _record() -> dict:
     ranked = _photos()
     initial = run_calls(FakeClient(), q, ranked[:2], True, A)
     return {"question_id": "q1", "source_id": "q1", "session_id": "S01", "query_time": 600.0, "route": "memory",
-            "initial": initial, "verify": run_calls(FakeClient(), q, verify_photos(ranked, initial, 2, 4, q.text), True, A)}
+            "initial": initial, "verify": run_calls(FakeClient(), q, verify_photos(ranked, initial, 2, 4, "keys"), True, A)}
 
 
 def _keys(obj) -> set:
@@ -45,10 +47,22 @@ def test_memory_stage_makes_five_calls_worth_of_answers():
     assert len(s["photos"]) == 2 and len(s["reasks"]) == 2 and len(s["per_photo"]) == 2
 
 
-def test_memory_verify_adds_newer_photos_and_top_2k():
+def test_memory_verify_adds_newer_photos_naming_the_object_and_top_2k():
     rec = _record()
-    # evidence = P2 = p1 (t = 60); newer matching photos p4, p5 (outside the top 4) come first, newest first
-    assert [p["photo_id"] for p in rec["verify"]["photos"]] == ["p5", "p4", "p0", "p1", "p2", "p3"]
+    # evidence = P2 = p1 (t = 60); outside the top 4, p4 names the keys, p5 ("a sofa") does not
+    assert [p["photo_id"] for p in rec["verify"]["photos"]] == ["p4", "p0", "p1", "p2", "p3"]
+
+
+def test_verify_without_a_known_subject_uses_only_top_2k():
+    ranked = _photos()
+    stage = {"photos": [{"photo_id": "p0", "t": 0.0}], "joint": {"evidence_photo": "p0"}}
+    assert [p.photo_id for p, _ in verify_photos(ranked, stage, 2, 4, None)] == ["p0", "p1", "p2", "p3"]
+
+
+def test_mentions_ignores_stopwords_and_plurals():
+    assert mentions("a photo of the desk with keys", "the key")
+    assert not mentions("a photo of the desk with a key ring holder", "phone")
+    assert not mentions("keys on the desk", None)
 
 
 def test_features_follow_the_definitions():

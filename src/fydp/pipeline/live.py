@@ -9,6 +9,7 @@ import joblib
 import numpy as np
 
 from fydp.data.capture import snapshot
+from fydp.data.ground_truth import object_vocabulary, subject_of
 from fydp.db import store
 from fydp.db.store import Question
 from fydp.decision.controller import Thresholds, decide
@@ -93,7 +94,8 @@ def answer_live(cfg: dict, q: Question, vlm: str | None = None, agreement: bool 
 
             def verify() -> float:
                 say(VERIFY_MEMORY)
-                return p_of("verify", verify_photos(ranked, record["initial"], params.k, a["verify_newer_cap"], q.text))
+                subject = subject_of(q.text, object_vocabulary(paths, q.session_id))
+                return p_of("verify", verify_photos(ranked, record["initial"], params.k, a["verify_newer_cap"], subject))
         else:
             ref = q.scene_photo or (shot() if ipcam and url else "")
             if not ref:

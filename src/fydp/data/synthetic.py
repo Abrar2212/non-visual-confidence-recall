@@ -126,7 +126,8 @@ def _questions(rng: np.random.Generator, sid: str, script: list[tuple], s: dict)
     for _ in range(n["person"]):
         who = _pick(rng, PEOPLE)
         rows.append((round(float(rng.uniform(1, s["duration_min"])), 1), "person",
-                     _pick(rng, [f"Was {who} here?", f"Did {who} come in?"])))
+                     _pick(rng, [f"Was {who} here?", f"Did {who} come in?",          # past tense
+                                 f"Is {who} here?", "Is anyone with me?"])))     # present tense
     rows.sort()
     return [(f"{sid}_Q{i + 1:02d}", t, kind, text) for i, (t, kind, text) in enumerate(rows)]
 

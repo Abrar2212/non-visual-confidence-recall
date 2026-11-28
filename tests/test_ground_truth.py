@@ -13,6 +13,7 @@ t_min,event,object,value,note
 4,move,keys,kitchen shelf,moved 1st time
 6,person_enter,Rafi,,consent given
 8,state,bottle,open,
+9,person_leave,Rafi,,
 11,move,keys,bag,moved 2nd time
 14,end,,,
 """
@@ -26,6 +27,16 @@ S01_Q06,9,person,Was Rafi here?
 S01_Q07,12,location,Where is my mug?
 S01_Q08,13,location,Where is my umbrella?
 S01_Q09,10,state,What state is the bottle in?
+"""
+PERSON_QUESTIONS = """q_id,ask_t_min,type,question
+P_PRESENT_IN,7,person,Is Rafi here?
+P_PRESENT_LEFT,10,person,Is Rafi here?
+P_PAST_LEFT,12,person,Was Rafi here?
+P_PAST_BEFORE,5,person,Did Rafi come in?
+P_ANYONE_IN,7,person,Is anyone with me?
+P_ANYONE_LEFT,10,person,Is anyone with me?
+P_ANYONE_PAST,10,person,Was anyone here?
+P_NOBODY,7,person,Is Nadia here?
 """
 
 
@@ -82,6 +93,27 @@ def test_ground_truth_answers_evidence_and_tags(tmp_path):
     assert row("S01_Q07") == ["kitchen table", "p_e", "long_gap;lookalike"]
     assert row("S01_Q08") == ["", "", ""]                            # never scripted: no correct answer
     assert gt.loc["S01_Q01", "query_time"] == 780.0
+
+
+def test_person_present_tense_needs_no_leave_since_the_enter(tmp_path):
+    paths = _write(tmp_path)
+    paths.questions_csv("S01").write_text(PERSON_QUESTIONS)
+    gt = build_ground_truth(_cfg(tmp_path)).set_index("question_id")["answer"]
+    # Rafi: enter at 6 min, leave at 9 min
+    assert gt["P_PRESENT_IN"] == "yes"      # "is ... here" at 7: entered, not left yet
+    assert gt["P_PRESENT_LEFT"] == "no"     # "is ... here" at 10: left at 9
+    assert gt["P_ANYONE_IN"] == "yes"
+    assert gt["P_ANYONE_LEFT"] == "no"
+    assert gt["P_NOBODY"] == "no"           # never scripted
+
+
+def test_person_past_tense_needs_any_enter_before_the_ask(tmp_path):
+    paths = _write(tmp_path)
+    paths.questions_csv("S01").write_text(PERSON_QUESTIONS)
+    gt = build_ground_truth(_cfg(tmp_path)).set_index("question_id")["answer"]
+    assert gt["P_PAST_LEFT"] == "yes"       # "was ... here" at 12: entered at 6, even though they left
+    assert gt["P_ANYONE_PAST"] == "yes"
+    assert gt["P_PAST_BEFORE"] == "no"      # asked at 5, before the enter
 
 
 def test_scene_questions_are_merged_with_their_retake(tmp_path):

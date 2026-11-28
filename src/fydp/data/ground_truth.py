@@ -78,6 +78,35 @@ def subject_of(question: str, names: set[str]) -> str | None:
     return None
 
 
+def object_vocabulary(paths: Paths, sid: str) -> set[str]:
+    """Object and person names in a session's script (empty when there is no script)."""
+    if not paths.script_csv(sid).exists():
+        return set()
+    return set(read_script(paths.script_csv(sid))[0]["object"]) - {""}
+
+
+_ANYONE = {"anyone", "anybody", "someone", "somebody"}
+
+
+def person_event(question: str, events: pd.DataFrame, ask: float) -> pd.Series | None:
+    """The person_enter that makes the answer 'yes' (None = 'no').
+
+    Present tense ("Is Rafi here?", "Is anyone with me?"): entered before the ask and no person_leave
+    between that enter and the ask. Past tense ("Was/Did Rafi ..."): any person_enter before the ask.
+    "anyone"/"someone" = any scripted person.
+    """
+    people = set(events.loc[events["event"].isin(["person_enter", "person_leave"]), "object"]) - {""}
+    who = subject_of(question, people)
+    if who is None and not _ANYONE & set(words(question)):
+        return None
+    mine = events[events["object"].isin(people if who is None else {who}) & (events["t"] < ask)]
+    enters = mine[mine["event"] == "person_enter"]
+    if words(question)[0] in ("is", "are"):
+        leaves = mine[mine["event"] == "person_leave"]
+        enters = enters[[not ((leaves["object"] == e.object) & (leaves["t"] > e.t)).any() for e in enters.itertuples()]]
+    return None if enters.empty else enters.iloc[-1]
+
+
 def evidence_window(photos: pd.DataFrame, event_t: float, ask_t: float, window_s: float) -> list[str]:
     """Photos from the event until `window_s` later, never after the question."""
     end = min(event_t + window_s, ask_t)
@@ -101,20 +130,20 @@ def memory_row(sid: str, q: dict, events: pd.DataFrame, photos: pd.DataFrame, g:
     row = {"question_id": str(q["q_id"]), "session_id": sid, "question": q["question"], "type": qtype,
            "query_time": ask, "answer": "no" if qtype == "person" else "", "evidence_photo_ids": "",
            "difficulty_tags": "person" if qtype == "person" else "", "scene_photo": "", "retake_photo": ""}
-    subj = subject_of(q["question"], set(events["object"]) - {""})
-    if subj is None:
-        return row
-    mine = events[events["object"] == subj]
-    hit = mine[mine["event"].isin(EVENTS_FOR[qtype]) & (mine["t"] < ask)]
-    if hit.empty:
-        return row
-    ev = hit.iloc[-1]
     if qtype == "person":
-        answer = "yes"
-    elif is_yesno(q["question"]):
-        answer = "yes" if set(words(ev["value"])) <= set(words(q["question"])) else "no"
+        ev = person_event(q["question"], events, ask)
+        if ev is None:
+            return row
+        mine, answer = events[events["object"] == ev["object"]], "yes"
     else:
-        answer = ev["value"]
+        subj = subject_of(q["question"], set(events["object"]) - {""})
+        mine = events[events["object"] == subj]
+        hit = mine[mine["event"].isin(EVENTS_FOR[qtype]) & (mine["t"] < ask)]
+        if subj is None or hit.empty:
+            return row
+        ev = hit.iloc[-1]
+        yes = set(words(ev["value"])) <= set(words(q["question"]))
+        answer = ("yes" if yes else "no") if is_yesno(q["question"]) else ev["value"]
     evidence = evidence_window(photos, float(ev["t"]), ask, g["evidence_window_s"])
     tags = []
     if int(((mine["event"] == "move") & (mine["t"] < ask)).sum()) >= 2:

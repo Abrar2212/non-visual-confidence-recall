@@ -57,6 +57,7 @@ models:
       max_tokens: 256
 
 retrieval:                 # defaults; p1_tune_retrieval.py writes the tuned choice to results/p1
+  tune_sessions: [S01]     # grid search on these only; Recall@K/MRR reported on the other sessions
   method: bm25
   k: 2
   kw_boost: 0.5

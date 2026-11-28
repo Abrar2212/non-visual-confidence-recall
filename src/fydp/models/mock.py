@@ -18,6 +18,7 @@ from fydp.models.prompts import UNKNOWN_ANSWER
 # alternative wordings a real model might use (evaluation/matching.py maps them back)
 _LOC_ALT = {"sofa": "couch", "kitchen shelf": "shelf in the kitchen", "kitchen table": "dining table"}
 _YESNO_START = {"is", "are", "was", "were", "did", "do", "does", "has", "have"}
+_ANYONE = {"anyone", "anybody", "someone", "somebody"}
 
 
 def _rng(*parts: object) -> random.Random:
@@ -68,11 +69,12 @@ class MockVLM(VLMClient):
         if query_time is None:
             return self._scene(photos[0], rng)
         subj = self._find(question, self.subjects)
-        kind = "person" if subj in self.people else "state" if subj in self.state_objects else "location"
+        anyone = subj is None and bool(_ANYONE & set(normalize_text(question).split()))
+        kind = "person" if anyone or subj in self.people else "state" if subj in self.state_objects else "location"
         sightings = []
         for p in photos:
             view, objs, people = self.memory.get(p.photo_id, ("", {}, set()))
-            if kind == "person" and subj in people:
+            if kind == "person" and (subj in people or (anyone and people)):
                 sightings.append((p.t, p, "yes"))
             elif kind != "person" and subj in objs:
                 sightings.append((p.t, p, objs[subj] if kind == "state" else view))

@@ -94,6 +94,25 @@ and `requirements-models.txt` installed. All 119 tests pass inside that venv. No
 - numpy 2.4.0 (the installed version) is yanked upstream, so the lock uses 2.4.6; all tests still pass.
 - `pywin32`, `pypiwin32` and `comtypes` (from pyttsx3) are marked Windows-only so Colab can install the lock.
 - Not tried yet on Python 3.11 or on Colab.
+- Commit `db50e4f`.
+
+### Step 7: Real-Ollama smoke test, NOT RUN (deferred)
+
+Ollama is not installed on this PC (Intel Arc A750, so it would run on the CPU), and the team chose to skip it
+for now. Ready to run on the work PC or Colab once `ollama list` shows `qwen3-vl:4b-instruct` and `gemma3:4b`:
+
+```bash
+python scripts/run_synthetic.py                                                    # demo_data + memory.db
+python scripts/p2_run_models.py --config configs/synthetic_ollama.yaml --limit 5 --skip-verify
+python scripts/show_answers.py --config configs/synthetic_ollama.yaml --limit 5   # check visible/directness/confidence
+```
+
+What to look for: every joint answer should be short text (not a whole JSON blob or a paragraph), and
+visible/directness/confidence should not all be 0.5. That pattern means the reply was not JSON and the
+parser fell back to defaults. `--limit 5` covers the first 5 questions, which are S01 memory questions;
+add a scene question with `scripts/demo.py --config configs/synthetic_ollama.yaml --qid scene_g1_Q01 --no-speak --no-agreement`
+(that needs phases 3–4 run with these models first). If Ollama is not running, the client now stops
+with "cannot reach http://localhost:11434/v1 ... is Ollama running?" and no traceback to decode.
 
 ---
 
@@ -160,6 +179,7 @@ python scripts/demo.py --config configs/synthetic.yaml --qid S01_Q03 --no-speak
 |---|---|
 | Record S01–S05, 60 scene photos + retakes, write scripts and question files | Week 1 (Dec 1–5) |
 | Run `make_gt_from_script.py`, `p1_build_db.py --augment`, `p1_tune_retrieval.py` on real data; check Recall@2 ≥ 0.8 | Week 2 |
+| Install Ollama (work PC, demo laptop, Colab) and run the step 7 smoke test with `configs/synthetic_ollama.yaml` | Week 0 (overdue) |
 | First real VLM calls: check all 3 models return the JSON fields (`p2_run_models.py --limit 10 --skip-verify`) | Week 2 |
 | Run both notebooks for the first time (Unsloth/TRL argument names may need fixing) | Weeks 2–3 |
 | Report files from the CLAUDE.md output mapping: `.md` matrices, `router_confusion.png`, `accuracy_by_type.png`, `confusion_*.png`, `feature_importance_<vlm>.csv`, `reliance.md` (numbers already exist as CSV) | Weeks 5–7 |

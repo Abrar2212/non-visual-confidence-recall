@@ -1,0 +1,21 @@
+# Smoke test: real Ollama models on SYNTHETIC DEMO DATA, to check they return parseable JSON.
+#   python scripts/run_synthetic.py                      # builds demo_data/ and demo_results/p1 (mock captions)
+#   python scripts/p2_run_models.py --config configs/synthetic_ollama.yaml --limit 5 --skip-verify
+# Answers land in demo_results/p2/<model>/ next to the mock ones. Synthetic images, so accuracy means nothing here.
+extends: synthetic.yaml
+models:
+  answerers:
+    - name: qwen3vl_4b
+      type: openai_compat
+      model: qwen3-vl:4b-instruct
+      base_url: http://localhost:11434/v1
+      timeout_s: 300
+      temperature: 0.0
+      max_tokens: 256
+    - name: gemma3_4b
+      type: openai_compat
+      model: gemma3:4b
+      base_url: http://localhost:11434/v1
+      timeout_s: 300
+      temperature: 0.0
+      max_tokens: 256

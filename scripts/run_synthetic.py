@@ -1,4 +1,4 @@
-"""Run the whole synthetic pipeline in order (Windows-safe replacement for run_demo.sh)."""
+"""Run the whole SYNTHETIC DEMO DATA pipeline in order (Windows-safe replacement for run_demo.sh)."""
 import argparse
 import time
 from pathlib import Path
@@ -25,10 +25,10 @@ def main() -> None:
         ("make_gt_from_script", lambda: f"{len(write_ground_truth(cfg))} questions"),
         ("p1_build_db --augment", lambda: build_db(cfg, augment=True)),
         ("p1_tune_retrieval", lambda: tune(cfg)[1]),
-        ("p2_run_models", lambda: run_models(cfg)),
+        ("p2_run_models", lambda: run_models(cfg, fresh=True)),
         ("p3_reliability", lambda: f"{len(run_reliability(cfg))} metric rows"),
-        ("p4_evaluate", lambda: run_evaluation(cfg)[["answerer", "classifier", "utility", "coverage"]]
-         .round(4).to_dict("records")),
+        ("p4_evaluate", lambda: run_evaluation(cfg)[["answerer", "classifier", "confident_error_always_answer",
+                                                    "confident_error_system", "coverage"]].round(3).to_dict("records")),
     ]
     for name, step in steps:
         t0 = time.time()

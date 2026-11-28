@@ -1,10 +1,12 @@
 import numpy as np
 from PIL import Image, ImageFilter
 
-from fydp.data.quality import hamming, measure, phash
+from fydp.data.quality import exposure, hamming, image_quality, measure, percentile, phash
 from fydp.db.store import Photo
 from fydp.memory.ingest import find_duplicates, repair_evidence
-from fydp.pipeline.frame_adjust import check_frame
+from fydp.pipeline.frame_adjust import prepare_frame
+
+QC = {"blur_ref": 150.0, "clip_low": 5, "clip_high": 250}
 
 
 def _scene(seed: int = 0, scale: float = 1.0) -> Image.Image:
@@ -21,10 +23,16 @@ def test_phash_is_stable_for_near_duplicates_and_differs_for_new_content():
     assert hamming(a, b) <= 6 < hamming(a, other)
 
 
-def test_blur_and_darkness_lower_quality():
-    sharp = measure(_scene(), 150)["quality"]
-    assert measure(_scene().filter(ImageFilter.GaussianBlur(4)), 150)["quality"] < sharp
-    assert measure(_scene(scale=0.15), 150)["quality"] < sharp
+def test_blur_darkness_and_clipping_lower_quality():
+    sharp = measure(_scene(), QC)
+    assert measure(_scene().filter(ImageFilter.GaussianBlur(4)), QC)["quality"] < sharp["quality"]
+    assert measure(_scene(scale=0.15), QC)["quality"] < sharp["quality"]
+    assert measure(_scene(scale=3.0), QC)["clipping"] > sharp["clipping"]
+
+
+def test_image_quality_feature_is_percentile_times_exposure_times_unclipped():
+    assert percentile(5, [1, 2, 5, 9]) == 0.75 and percentile(0, []) == 0.5
+    assert image_quality(0.8, 0.5, 0.1) == 0.8 * exposure(0.5) * 0.9
 
 
 def test_dedup_maps_consecutive_repeats_to_the_kept_photo():
@@ -36,13 +44,11 @@ def test_evidence_repair_follows_duplicates_and_drops_unusable():
     assert repair_evidence({"q": ["p1", "p0", "p2", "p3"]}, {"p1": "p0"}, {"p2"}) == {"q": ["p0", "p3"]}
 
 
-def test_frame_gate_fixes_dark_frames_and_rejects_blurry_ones(tmp_path):
+def test_frame_adjustment_fixes_dark_frames(tmp_path):
     dark = tmp_path / "dark.jpg"
     _scene(scale=0.2).save(dark, quality=95)
-    fixed = check_frame(str(dark), tmp_path / "live", blur_ref=50, min_quality=0.15)
-    assert fixed.usable and fixed.path.endswith("_adjusted.jpg")
-
-    blurry = tmp_path / "blurry.jpg"
-    _scene().filter(ImageFilter.GaussianBlur(6)).save(blurry, quality=95)
-    rejected = check_frame(str(blurry), tmp_path / "live", blur_ref=150, min_quality=0.15)
-    assert (rejected.usable, rejected.reason) == (False, "blurry")
+    photo = prepare_frame(dark, "scene:g1/dark.jpg", "g1", 0.0, tmp_path / "frames", QC, [10.0, 100.0, 1000.0])
+    assert photo.path.endswith("_adjusted.jpg") and 0.35 <= photo.brightness <= 0.65
+    clear = tmp_path / "clear.jpg"
+    _scene().save(clear, quality=95)
+    assert prepare_frame(clear, "c", "g1", 0.0, tmp_path / "frames", QC, []).path == str(clear)

@@ -1,4 +1,5 @@
-# Synthetic end-to-end run with mock models (no GPU, no network). scripts/run_synthetic.py
+# SYNTHETIC DEMO DATA: end-to-end run with mock models (no GPU, no network). Never use these numbers in the report.
+# scripts/run_synthetic.py
 extends: base.yaml
 paths:
   data: ../demo_data
@@ -6,18 +7,21 @@ paths:
   models: ../models
 models:
   captioner:
-    name: mock-captioner
+    name: mock_captioner
     type: mock
     skill: 0.9
   answerers:
-    - name: mock-strong
+    - name: mock_base
       type: mock
-      skill: 0.85
-    - name: mock-weak
+      skill: 0.7
+      overconf: 0.0
+    - name: mock_ft
       type: mock
-      skill: 0.55
-reliability:
-  outer_folds: 3            # 6 synthetic sessions
-  inner_folds: 2
+      skill: 0.8
+      overconf: 0.15
+    - name: mock_gemma
+      type: mock
+      skill: 0.6
+      overconf: 0.05
 evaluation:
   bootstrap: 200

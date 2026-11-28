@@ -1,6 +1,7 @@
-"""Phase 2: per question, retrieve photos, then the initial answer, re-asks, per-photo calls and the verify stage.
+"""Phase 2: the initial stage and the VERIFY stage of every question (CLAUDE.md section 3).
 
-Records hold only what the system saw (no ground truth), so phase 3 features cannot leak labels.
+Calls per stage: memory = 1 joint answer on the photos + 2 re-asks + 1 per photo (perphoto_cap = 2);
+scene = 1 answer + 2 re-asks on the single photo. Records hold only what the system saw (no ground truth).
 """
 from __future__ import annotations
 
@@ -8,77 +9,117 @@ import json
 import sqlite3
 from pathlib import Path
 
-from fydp.data.ground_truth import Question, load_questions
+from fydp.data.ground_truth import object_vocabulary, subject_of
 from fydp.db import store
-from fydp.db.store import Photo
-from fydp.memory.retrieval import RetrievalParams, load_params, rank
-from fydp.models.base import VLMClient, normalize_text
+from fydp.db.store import Photo, Question
+from fydp.memory.retrieval import RetrievalParams, load_params, mentions, rank
+from fydp.models.base import VLMClient
 from fydp.models.registry import build_answerers
 from fydp.paths import Paths
+from fydp.pipeline.frame_adjust import prepare_frame
+from fydp.pipeline.router import route
+from fydp.reliability.features import evidence_photo
+
+Scored = list[tuple[Photo, float]]
 
 
-def retrieve(con: sqlite3.Connection, q: Question, params: RetrievalParams, k_verify: int) -> list[tuple[Photo, float]]:
-    """Top `k_verify` photos of the question's session taken at or before it was asked."""
-    return rank(store.load_photos(con, q.session_id, before_t=q.t), q.text, q.t, params)[:k_verify]
-
-
-def initial_stage(client: VLMClient, q: Question, retrieved: list[tuple[Photo, float]], k: int,
-                  n_reask: int) -> dict:
-    """Answer from the top-k photos, plus re-asks and one call per photo (for consistency features)."""
-    photos = [p for p, _ in retrieved[:k]]
-    first = client.answer(q.text, photos)
+def run_calls(client: VLMClient, q: Question, photos: Scored, memory: bool, a: dict) -> dict:
+    """One stage: the joint answer, re-asks and (memory only) per-photo answers."""
+    imgs, qt = [p for p, _ in photos], (q.query_time if memory else None)
     return {
-        "qid": q.qid, "session_id": q.session_id, "t": q.t, "question": q.text, "k": len(photos),
-        "retrieved": [{"photo_id": p.photo_id, "t": p.t, "score": s, "quality": p.quality} for p, s in retrieved],
-        "initial": {"answer": first.answer, "confidence": first.confidence},
-        "reasks": [client.answer(q.text, photos, variant=i + 1).answer for i in range(n_reask)],
-        "per_photo": [client.answer(q.text, [p]).answer for p in photos],
+        "kind": "memory" if memory else "scene",
+        "photos": [{"photo_id": p.photo_id, "t": p.t, "score": s, "quality": p.quality,
+                    "image_quality": p.image_quality} for p, s in photos],
+        "joint": client.answer(q.text, imgs, 0, qt).to_dict(),
+        "reasks": [client.answer(q.text, imgs, i + 1, qt).answer for i in range(a["n_reask"])],
+        "per_photo": [client.answer(q.text, [p], 0, qt).answer for p in imgs[:a["perphoto_cap"]]] if memory else [],
     }
 
 
-def verify_stage(client: VLMClient, q: Question, record: dict, retrieved: list[tuple[Photo, float]]) -> dict:
-    """Re-check the initial answer with all retrieved photos (and per-photo calls for the extra ones)."""
-    photos = [p for p, _ in retrieved]
-    record["per_photo"] += [client.answer(q.text, [p]).answer for p in photos[record["k"]:]]
-    v = client.answer(q.text, photos, candidate=record["initial"]["answer"])
-    record["verify"] = {"answer": v.answer, "confidence": v.confidence}
+def memory_ranked(con: sqlite3.Connection, q: Question, params: RetrievalParams) -> Scored:
+    """All indexed photos of the session taken at or before the question, best first."""
+    return rank(store.load_photos(con, q.session_id, before_t=q.query_time), q.text, q.query_time, params)
+
+
+def verify_photos(ranked: Scored, stage: dict, k: int, newer_cap: int, subject: str | None) -> Scored:
+    """Memory VERIFY evidence: newer photos whose caption names the question's script object, taken after the
+    current evidence photo (newest first), + the top-2K photos. No subject -> top-2K only."""
+    ev = evidence_photo(stage)
+    ev_t = ev["t"] if ev else float("-inf")
+    top = ranked[:2 * k]
+    in_top = {p.photo_id for p, _ in top}
+    newer = sorted(((p, s) for p, s in ranked if p.photo_id not in in_top and p.t > ev_t and mentions(p.caption, subject)),
+                   key=lambda ps: (-ps[0].t, ps[0].photo_id))[:newer_cap]
+    return newer + top
+
+
+def scene_frame(paths: Paths, ref: str, q: Question, qc: dict, sorted_blur: list[float]) -> Photo:
+    """A scene photo reference ('<group>/<file>[#kind]' or a path) as a measured, exposure-fixed Photo."""
+    return prepare_frame(paths.scene_file(ref), f"scene:{ref}", q.session_id, q.query_time, paths.frames, qc, sorted_blur)
+
+
+def answer_question(client: VLMClient, con: sqlite3.Connection, q: Question, cfg: dict, params: RetrievalParams,
+                    sorted_blur: list[float], verify: bool = True, vocab: set[str] = frozenset()) -> dict:
+    """Both stages of one question (the verify stage is stored even when the initial p would not need it).
+
+    `vocab` = the session script's object/person names, used to find the question's subject for VERIFY.
+    """
+    paths, a = Paths.from_config(cfg), cfg["answering"]
+    record = {"question_id": q.question_id, "source_id": q.source_id, "session_id": q.session_id,
+              "question": q.text, "query_time": q.query_time, "route": route(q.text), "skip_verify": not verify,
+              "initial": None, "verify": None}
+    if q.scene_photo:  # scene pipeline: the question comes with its photo (and recorded retake)
+        frame = scene_frame(paths, q.scene_photo, q, cfg["quality"], sorted_blur)
+        record["initial"] = run_calls(client, q, [(frame, 0.0)], False, a)
+        if verify and q.retake_photo:
+            retake = scene_frame(paths, q.retake_photo, q, cfg["quality"], sorted_blur)
+            record["verify"] = run_calls(client, q, [(retake, 0.0)], False, a)
+    else:
+        ranked = memory_ranked(con, q, params)
+        record["initial"] = run_calls(client, q, ranked[:params.k], True, a)
+        if verify:
+            subject = subject_of(q.text, set(vocab))
+            wider = verify_photos(ranked, record["initial"], params.k, a["verify_newer_cap"], subject)
+            record["verify"] = run_calls(client, q, wider, True, a)
     return record
 
 
-def last_seen_t(record: dict, stage: str) -> float | None:
-    """Time of the newest photo whose own answer agrees with the stage's answer."""
-    n = record["k"] if stage == "initial" else len(record["retrieved"])
-    a = normalize_text(record[stage]["answer"])
-    ts = [p["t"] for p, ans in zip(record["retrieved"][:n], record["per_photo"][:n]) if normalize_text(ans) == a]
-    return max(ts) if ts else None
-
-
 def load_answers(path: Path) -> list[dict]:
-    """Records from an answers.jsonl."""
+    """Records from an answers.jsonl (a re-run question keeps its last record)."""
+    latest: dict[str, dict] = {}
     with open(path, encoding="utf-8") as f:
-        return [json.loads(line) for line in f if line.strip()]
+        for line in f:
+            if line.strip():
+                r = json.loads(line)
+                latest[r["question_id"]] = r
+    return list(latest.values())
 
 
-def run_models(cfg: dict) -> dict[str, int]:
-    """Run every answerer on every ground-truth question; writes results/p2/<model>/answers.jsonl."""
-    paths, a = Paths.from_config(cfg), cfg["answering"]
+def run_models(cfg: dict, limit: int | None = None, skip_verify: bool = False, fresh: bool = False) -> dict[str, int]:
+    """Every answerer on every question -> results/p2/<model>/answers.jsonl. Resumable: done questions are skipped."""
+    paths = Paths.from_config(cfg)
     params = load_params(cfg)
-    questions = load_questions(paths.ground_truth)
     con = store.connect(paths.db)
-    done = {}
+    done_counts = {}
     try:
+        questions = store.load_questions(con)[:limit]
+        sorted_blur = store.blur_values(con)
+        vocab = {sid: object_vocabulary(paths, sid) for sid in {q.session_id for q in questions}}
         for client in build_answerers(cfg):
             out = paths.answers(client.name)
             out.parent.mkdir(parents=True, exist_ok=True)
-            with open(out, "w", encoding="utf-8") as f:
-                for i, q in enumerate(questions, 1):
-                    retrieved = retrieve(con, q, params, a["k_verify"])
-                    record = verify_stage(client, q, initial_stage(client, q, retrieved, params.k, a["n_reask"]),
-                                          retrieved)
-                    f.write(json.dumps(record) + "\n")
-                    print(f"  {client.name}: {i}/{len(questions)}", end="\r", flush=True)
+            if fresh and out.exists():
+                out.unlink()
+            done = {r["question_id"] for r in load_answers(out) if skip_verify or not r["skip_verify"]} if out.exists() else set()
+            todo = [q for q in questions if q.question_id not in done]
+            with open(out, "a", encoding="utf-8") as f:
+                for i, q in enumerate(todo, 1):
+                    f.write(json.dumps(answer_question(client, con, q, cfg, params, sorted_blur, not skip_verify,
+                                                            vocab[q.session_id])) + "\n")
+                    f.flush()  # resumable after a Colab disconnect
+                    print(f"  {client.name}: {i}/{len(todo)}", end="\r", flush=True)
             print()
-            done[client.name] = len(questions)
+            done_counts[client.name] = len(todo)
     finally:
         con.close()
-    return done
+    return done_counts

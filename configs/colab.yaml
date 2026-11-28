@@ -4,4 +4,4 @@ extends: base.yaml
 paths:
   data: /content/drive/MyDrive/FYDP_data
   results: /content/results
-  models: /content/drive/MyDrive/FYDP_models
+  models: /content/drive/MyDrive/FYDP_data/models

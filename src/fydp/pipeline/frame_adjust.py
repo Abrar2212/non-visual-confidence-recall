@@ -1,40 +1,23 @@
-"""Quality gate for the live scene frame: fix exposure automatically, else say why it is unusable."""
+"""Scene frame: quality gate (measure) + frame adjustment (exposure fix) before the VLM sees it."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+import re
 from pathlib import Path
 
 from PIL import Image
 
-from fydp.data.quality import exposure, fix_exposure, measure, sharpness
+from fydp.data.quality import brightness, exposure, fix_exposure, to_gray
+from fydp.db.store import Photo
+from fydp.memory.ingest import measure_photo
 
 
-@dataclass(frozen=True)
-class FrameCheck:
-    """Result of the gate: usable frame path, or the reason to retake (blurry | dark | bright)."""
-
-    usable: bool
-    path: str
-    reason: str | None
-    quality: float
-
-
-def check_frame(path: str, out_dir: Path, blur_ref: float, min_quality: float) -> FrameCheck:
-    """Gate one frame; badly exposed frames are gamma-corrected (saved to `out_dir`) before judging."""
+def prepare_frame(path: str | Path, photo_id: str, session_id: str, t: float, out_dir: Path, qc: dict,
+                  sorted_blur: list[float]) -> Photo:
+    """Measured scene Photo; badly exposed frames are gamma-corrected into `out_dir` first."""
     with Image.open(path) as im:
         img = im.convert("RGB")
-    m = measure(img, blur_ref)
-    original_brightness = m["brightness"]
-    if exposure(original_brightness) < 1.0:
-        img = fix_exposure(img)
+    if exposure(brightness(to_gray(img))) < 1.0:
         out_dir.mkdir(parents=True, exist_ok=True)
-        path = str(out_dir / f"{Path(path).stem}_adjusted.jpg")
-        img.save(path, quality=92)
-        m = measure(img, blur_ref)
-    if m["quality"] >= min_quality:
-        return FrameCheck(True, path, None, m["quality"])
-    if sharpness(m["blur"], blur_ref) <= exposure(m["brightness"]):
-        reason = "blurry"
-    else:
-        reason = "dark" if original_brightness < 0.5 else "bright"
-    return FrameCheck(False, path, reason, m["quality"])
+        path = out_dir / f"{re.sub(r'[^A-Za-z0-9_.-]', '_', photo_id)}_adjusted.jpg"
+        fix_exposure(img).save(path, quality=92)
+    return measure_photo(Photo(photo_id, session_id, t, str(path)), qc, sorted_blur)

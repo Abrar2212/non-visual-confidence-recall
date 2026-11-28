@@ -1,10 +1,10 @@
 # non-visual-confidence-recall (FYDP v2)
 
 Calibrated, non-visual confidence for egocentric episodic memory recall, built for blind and low-vision users.
-A wearable or phone camera takes photos as the user moves around. Later the user asks
-*"Where did I leave my keys?"*. The system finds the relevant photos, asks a vision-language model, and
-estimates how likely the answer is to be right. Then it decides whether to **answer**, answer with a
-hedge (**qualify**), **verify** with more photos, or **abstain**, and says the result out loud.
+A phone worn at chest height takes a photo every 5 seconds. The user asks *"Where did I leave my keys?"* or
+*"What is in front of me?"*. A local VLM answers, a reliability engine estimates P(answer is correct), and the
+system decides to **ANSWER**, **QUALIFY**, **VERIFY** (collect new evidence once) or **ABSTAIN**, then says it
+out loud. Project aims: `Project.md`. Build rules and exact definitions: `CLAUDE.md`.
 
 ## Setup
 
@@ -16,42 +16,49 @@ cd non-visual-confidence-recall
 pip install -e .
 pip install -r requirements.txt            # adds pytest
 pip install -r requirements-models.txt     # optional: speech for the live demo
+ollama pull qwen3-vl:4b-instruct && ollama pull gemma3:4b
 ```
 
-VLMs run in [Ollama](https://ollama.com) and are called through its OpenAI-compatible API:
-`ollama pull qwen3-vl:8b`.
-
-**Colab:** open `notebooks/colab_runs.ipynb`. It mounts Drive, pulls the repo, starts Ollama, copies
-`memory.db` to local disk, runs everything and copies the results back.
+**Colab:** `notebooks/colab_runs.ipynb` (runs), `notebooks/finetune_qwen3vl.ipynb` (LoRA → GGUF → Ollama).
 
 ## Check that it works (no GPU, no network)
 
 ```bash
-python scripts/run_synthetic.py      # synthetic data + mock models, ~20 s -> demo_data/, demo_results/
-pytest -q
+python scripts/run_synthetic.py      # SYNTHETIC DEMO DATA + mock models -> demo_data/, demo_results/
+pytest -q                            # ~4 min; the e2e test needs golden_results/ (copy of a known-good demo_results/)
 ```
 
-## Real pipeline
+## Data (Drive `FYDP_data/`)
 
-Every script takes `--config` (default `configs/pc.yaml`; use `configs/colab.yaml` or
-`configs/demo_laptop.yaml` on those machines).
+```
+photos/<S01>/        frames + photos.csv (photo_id,t,file) + session.json   <- p1_capture.py
+scene/<scene_g1>/    <id>.jpg and <id>_retake.jpg
+scripts_sessions/    S01_script.csv, S01_questions.csv, scene_questions.csv
+vizwiz/              Annotations/{train,val}.json, train/, val/
+```
+
+- `S01_script.csv`: first line `# 2026-12-01 10:00:00` (clock start), then `t_min,event,object,value,note`.
+  Events: `place`, `move`, `state`, `person_enter`, `person_leave`, `end`. Put `lookalike` in the note of a look-alike object.
+- `S01_questions.csv`: `q_id,ask_t_min,type,question`, where type is `location`, `state` or `person`.
+  Use the same object/person word as the script.
+- `scene_questions.csv`: `q_id,group,photo,question,answer`.
+
+## Pipeline
+
+Every script takes `--config` (default `configs/pc.yaml`; use `configs/colab.yaml` or `configs/demo_laptop.yaml`).
 
 | step | command | output |
 |---|---|---|
-| capture | `python scripts/p1_capture.py --session s01` | `data/sessions/s01/photos/`, `photos.csv` |
-| ground truth | write `script.csv` + `questions.csv` per session, then `python scripts/make_gt_from_script.py` | `data/ground_truth.csv` |
-| memory db | `python scripts/p1_build_db.py [--augment]` | `results/p1/memory.db` |
+| capture | `python scripts/p1_capture.py --session S01 --minutes 14` | `photos/S01/` |
+| ground truth | `python scripts/make_gt_from_script.py` | `ground_truth.csv` |
+| memory db | `python scripts/p1_build_db.py --augment` | `results/p1/memory.db`, dataset stats |
 | retrieval | `python scripts/p1_tune_retrieval.py` | `results/p1/retrieval_tuning.csv`, `best_retrieval.json` |
-| answers | `python scripts/p2_run_models.py` (inspect: `scripts/show_answers.py`) | `results/p2/<model>/answers.jsonl` |
-| reliability | `python scripts/p3_reliability.py` | `results/p3/metrics_matrix.csv`, `<model>/oof.csv`, `final_model.joblib` |
-| evaluation | `python scripts/p4_evaluate.py` | `results/p4/summary.csv`, `<model>/thresholds.json`, `decision_matrix.csv`, `ablations.csv`, `figures/` |
-| demo | `python scripts/demo.py --text "Where are my keys?"` (or `--wav q.wav`) | spoken reply |
-| fine-tune data | `python scripts/make_vizwiz_sft.py` | `data/vizwiz_sft_train.jsonl` (then `notebooks/finetune_qwen3vl.ipynb`) |
-
-Session file formats (times are seconds since the session started):
-
-- `script.csv`: `t,object,location` records each time something was put down.
-- `questions.csv`: `t,question,object,qtype,location`, where `qtype` is `where` or `yesno`, and `location` is the place asked about in a yes/no question.
+| answers | `python scripts/p2_run_models.py --limit 10 --skip-verify` (smoke), then without flags (resumable) | `results/p2/<vlm>/answers.jsonl` |
+| inspect | `python scripts/show_answers.py --limit 6` | |
+| reliability | `python scripts/p3_reliability.py` | `results/p3/metrics_matrix.csv`, `final_<vlm>.joblib`, `accuracy_by_type.csv` |
+| evaluation | `python scripts/p4_evaluate.py` | `results/p4/summary.csv`; per VLM `thresholds.json`, `threshold_tuning.csv`, `decision_matrix.csv`, `ablations.csv`, `example_responses.csv`, `figures/` |
+| demo | `python scripts/demo.py --qid S03_Q02` · `--question "Where did I leave my keys?" --session S03` · `--question "What is this?" --ipcam` · `--wav q.wav --no-agreement` | spoken reply |
+| fine-tune data | `python scripts/make_vizwiz_sft.py --split train` / `--split val` | `vizwiz_sft_{train,val}.jsonl` |
 
 `data/`, `results/`, `models/`, `demo_data/`, `demo_results/` and `golden_results/` are gitignored.
-Settings are in `configs/base.yaml`; the device files only set paths (and the camera URL).
+All settings are in `configs/base.yaml`; the device files only set paths (and the camera URL).

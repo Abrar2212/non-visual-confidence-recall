@@ -11,7 +11,6 @@ import numpy as np
 import pandas as pd
 from sklearn.feature_extraction.text import TfidfVectorizer
 
-from fydp.data.ground_truth import load_questions
 from fydp.db import store
 from fydp.db.store import Photo
 from fydp.paths import Paths
@@ -25,7 +24,7 @@ class RetrievalParams:
     """How photos are scored for a question."""
 
     method: str = "bm25"
-    k: int = 3
+    k: int = 2
     kw_boost: float = 0.5
     recency_w: float = 0.1
     recency_tau_min: float = 30.0
@@ -82,6 +81,12 @@ def rank(photos: list[Photo], question: str, ask_t: float, params: RetrievalPara
     return [(cands[i], float(total[i])) for i in order]
 
 
+def mentions(caption: str, subject: str | None) -> bool:
+    """The caption names the subject (every non-stopword of it, plurals folded)."""
+    words = set(tokenize(subject or ""))
+    return bool(words) and words <= set(tokenize(caption))
+
+
 def recall_at_k(ranked: list[list[str]], evidence: list[list[str]], k: int) -> float:
     """Share of questions with at least one evidence photo in the top k."""
     return float(np.mean([bool(set(r[:k]) & set(e)) for r, e in zip(ranked, evidence)]))
@@ -93,35 +98,49 @@ def mrr(ranked: list[list[str]], evidence: list[list[str]]) -> float:
     return float(np.mean(rr))
 
 
+def _score(questions: list, photos: dict, evidence: dict, params: RetrievalParams) -> dict[str, float]:
+    ranked = [[p.photo_id for p, _ in rank(photos.get(q.session_id, []), q.text, q.query_time, params)]
+              for q in questions]
+    ev = [evidence[q.question_id] for q in questions]
+    return {"recall_at_k": recall_at_k(ranked, ev, params.k), "mrr": mrr(ranked, ev), "n_questions": len(questions)}
+
+
 def tune(cfg: dict) -> tuple[pd.DataFrame, RetrievalParams]:
-    """Grid-search retrieval settings on questions with evidence; save table + best to results/p1."""
+    """Grid-search on retrieval.tune_sessions only; report the chosen setting on the held-out sessions."""
     paths, rc = Paths.from_config(cfg), cfg["retrieval"]
     con = store.connect(paths.db)
     try:
         evidence = store.load_evidence(con)
         photos = {sid: store.load_photos(con, sid) for sid in store.sessions(con)}
+        questions = [q for q in store.load_questions(con) if not q.scene_photo and evidence.get(q.question_id)]
     finally:
         con.close()
-    questions = [q for q in load_questions(paths.ground_truth) if evidence.get(q.qid)]
-    if not questions:
-        raise ValueError("no questions with evidence: run make_gt_from_script.py and p1_build_db.py first")
-    ev = [evidence[q.qid] for q in questions]
-    rows = []
+    tune_q = [q for q in questions if q.session_id in rc["tune_sessions"]]
+    held_q = [q for q in questions if q.session_id not in rc["tune_sessions"]]
+    if not tune_q:
+        raise ValueError(f"no questions with evidence in retrieval.tune_sessions {rc['tune_sessions']}: "
+                         "run make_gt_from_script.py and p1_build_db.py first")
     g = rc["grid"]
+    rows = []
     for method, kw_boost, recency_w, tau in itertools.product(g["method"], g["kw_boost"], g["recency_w"],
                                                               g["recency_tau_min"]):
         params = RetrievalParams(method, rc["k"], float(kw_boost), float(recency_w), float(tau))
-        ranked = [[p.photo_id for p, _ in rank(photos.get(q.session_id, []), q.text, q.t, params)] for q in questions]
-        rows.append({**asdict(params), "recall_at_k": recall_at_k(ranked, ev, rc["k"]), "mrr": mrr(ranked, ev),
-                     "n_questions": len(questions)})
+        rows.append({**asdict(params), **_score(tune_q, photos, evidence, params)})
     table = pd.DataFrame(rows)
     best = table.sort_values(["recall_at_k", "mrr"], ascending=False, kind="stable").iloc[0]
     params = RetrievalParams(str(best.method), int(best.k), float(best.kw_boost), float(best.recency_w),
                              float(best.recency_tau_min))
+    held = pd.DataFrame([
+        {"split": "tune", "sessions": ";".join(sorted({q.session_id for q in tune_q})),
+         **_score(tune_q, photos, evidence, params)},
+        {"split": "held-out", "sessions": ";".join(sorted({q.session_id for q in held_q})),
+         **(_score(held_q, photos, evidence, params) if held_q else {"recall_at_k": float("nan"), "mrr": float("nan"),
+                                                                       "n_questions": 0})}])
     paths.phase(1).mkdir(parents=True, exist_ok=True)
     table.to_csv(paths.retrieval_tuning, index=False)
+    held.to_csv(paths.retrieval_heldout, index=False)
     paths.best_retrieval.write_text(json.dumps(asdict(params), indent=2), encoding="utf-8")
-    return table, params
+    return held, params
 
 
 def load_params(cfg: dict) -> RetrievalParams:

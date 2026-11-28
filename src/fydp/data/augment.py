@@ -1,29 +1,29 @@
-"""Scene-photo augmentation: replace a seeded fraction of photos with degraded copies."""
+"""Scene-photo augmentation: degraded copies (blurred / dark / half-framed) whose retake is the clear original."""
 from __future__ import annotations
 
 from dataclasses import replace
-from pathlib import Path
 
 import numpy as np
 from PIL import Image
 
 from fydp.data.quality import degrade
-from fydp.db.store import Photo
+from fydp.db.store import Question
+from fydp.paths import Paths
 
 
-def augment_photos(photos: list[Photo], out_dir: Path, fraction: float, kinds: list[str],
-                   seed: int) -> list[Photo]:
-    """Return photos where a `fraction` point to a degraded copy saved in `out_dir` (originals untouched)."""
+def augment_scene(questions: list[Question], paths: Paths, fraction: float, kinds: list[str],
+                  seed: int) -> list[Question]:
+    """New scene questions on degraded copies of a seeded `fraction` of scene photos (originals untouched)."""
     rng = np.random.default_rng(seed)
-    out_dir.mkdir(parents=True, exist_ok=True)
     out = []
-    for p in photos:
-        if rng.random() < fraction:
-            kind = kinds[int(rng.integers(len(kinds)))]
-            with Image.open(p.path) as im:
-                img = degrade(im.convert("RGB"), kind, rng)
-            dst = out_dir / f"{p.photo_id}_{kind}.jpg"
-            img.save(dst, quality=90)
-            p = replace(p, path=str(dst))
-        out.append(p)
+    for q in questions:
+        if not q.scene_photo or rng.random() >= fraction:
+            continue
+        kind = kinds[int(rng.integers(len(kinds)))]
+        ref = f"{q.scene_photo}#{kind}"
+        dst = paths.scene_file(ref)
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        with Image.open(paths.scene_file(q.scene_photo)) as im:
+            degrade(im.convert("RGB"), kind, rng).save(dst, quality=90)
+        out.append(replace(q, question_id=f"{q.question_id}_aug_{kind}", scene_photo=ref, retake_photo=q.scene_photo))
     return out

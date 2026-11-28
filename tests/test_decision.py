@@ -1,12 +1,10 @@
 import pytest
 
-from fydp.decision.controller import Decision, Thresholds, decide, search_thresholds, utility
-from fydp.decision.responses import (ABSTAIN_REPLY, last_seen_phrase, off_topic_reply, retake_message,
-                                     spoken_reply)
+from fydp.decision.controller import Decision, Thresholds, choose_thresholds, decide, precision, replay
+from fydp.decision.responses import (ABSTAIN_REPLY, OFF_TOPIC_REPLY, last_seen_phrase, off_topic_reply,
+                                     qualify_reason, spoken_reply)
 
-TH = Thresholds(answer=0.8, qualify=0.6, verify=0.4)
-U = {"answer_correct": 1.0, "answer_wrong": -2.0, "qualify_correct": 0.6, "qualify_wrong": -0.5,
-     "abstain": 0.0, "verify_cost": 0.1}
+TH = Thresholds(answer=0.8, qualify=0.6)
 
 
 def test_initial_bands_with_inclusive_boundaries():
@@ -14,81 +12,79 @@ def test_initial_bands_with_inclusive_boundaries():
     assert decide(0.8, TH).action == "ANSWER"
     assert decide(0.7, TH).action == "QUALIFY"
     assert decide(0.6, TH).action == "QUALIFY"
-    assert decide(0.3, TH, lambda: 1.0) == Decision("ABSTAIN", "initial", 0.3, False)
 
 
-def test_verify_then_answer_or_qualify():
-    assert decide(0.5, TH, lambda: 0.85) == Decision("ANSWER", "verify", 0.85, True)
-    assert decide(0.5, TH, lambda: 0.65).label == "VERIFY>QUALIFY"
+def test_below_tau_q_verifies_once_then_decides_again():
+    assert decide(0.3, TH, lambda: 0.85) == Decision("ANSWER", "verify", 0.85, True)
+    assert decide(0.3, TH, lambda: 0.65).label == "VERIFY>QUALIFY"
 
 
 def test_verify_then_abstain():
-    d = decide(0.5, TH, lambda: 0.2)
+    d = decide(0.3, TH, lambda: 0.2)
     assert d == Decision("ABSTAIN", "verify", 0.2, True)
     assert d.label == "VERIFY>ABSTAIN"
 
 
-def test_verify_band_without_a_verifier_abstains():
-    assert decide(0.5, TH) == Decision("ABSTAIN", "initial", 0.5, False)
+def test_no_new_evidence_means_abstain():
+    assert decide(0.3, TH) == Decision("ABSTAIN", "initial", 0.3, False)
 
 
-def test_verify_stage_runs_only_inside_its_band():
+def test_verify_runs_only_below_tau_q_and_only_once():
     calls = []
-    verifier = lambda: calls.append(1) or 0.9  # noqa: E731
+    verifier = lambda: calls.append(1) or 0.1  # noqa: E731
     decide(0.9, TH, verifier)
     decide(0.7, TH, verifier)
-    decide(0.1, TH, verifier)
     assert calls == []
-    decide(0.45, TH, verifier)
+    decide(0.1, TH, verifier)
     assert calls == [1]
 
 
-def test_utility_uses_the_spoken_stage_and_charges_verify():
-    assert utility(Decision("ANSWER", "initial", 0.9, False), True, False, U) == 1.0
-    assert utility(Decision("ANSWER", "verify", 0.9, True), True, False, U) == pytest.approx(-2.1)
-    assert utility(Decision("ABSTAIN", "verify", 0.1, True), True, True, U) == pytest.approx(-0.1)
+def test_precision_counts_the_spoken_stage():
+    ds = replay([0.9, 0.3, 0.3], [None, 0.9, 0.1], TH)
+    assert [d.label for d in ds] == ["ANSWER", "VERIFY>ANSWER", "VERIFY>ABSTAIN"]
+    assert precision(ds, [True, False, False], [False, True, False], "ANSWER") == (1.0, 2)
 
 
-def test_threshold_search_answers_everything_when_always_right():
-    th, u = search_thresholds([0.9] * 4, [0.9] * 4, [True] * 4, [True] * 4, U, 0.1)
-    assert u == pytest.approx(1.0)
-    assert decide(0.9, th).action == "ANSWER"
+def test_threshold_rule_picks_lowest_tau_meeting_the_precision_targets():
+    p = [0.9, 0.8, 0.6, 0.5, 0.45, 0.3]
+    c = [True, True, False, True, True, False]
+    th, table = choose_thresholds(p, [None] * 6, c, [False] * 6, 0.9, 0.6, 0.05)
+    # ANSWER p >= 0.65 is 2/2 right; tau_A = 0.6 would add a wrong one (2/3)
+    # QUALIFY on [0.35, 0.65) is 2/3 right; tau_Q = 0.3 would add a wrong one (2/4)
+    assert th == Thresholds(0.65, 0.35)
+    assert {r["threshold"] for r in table} == {"tau_A", "tau_Q"}
 
 
-def test_threshold_search_abstains_when_always_wrong():
-    th, u = search_thresholds([0.9, 0.2], [0.9, 0.2], [False] * 2, [False] * 2, U, 0.1)
-    assert u == pytest.approx(0.0)
-    assert decide(0.9, th, lambda: 0.9).action == "ABSTAIN"
-
-
-def test_threshold_search_splits_confident_right_from_unsure_wrong():
-    th, u = search_thresholds([0.9, 0.9, 0.2, 0.2], [0.9, 0.9, 0.2, 0.2], [True, True, False, False],
-                              [True, True, False, False], U, 0.1)
-    assert u == pytest.approx(0.5)
-    assert 0.2 < th.answer <= 0.9
+def test_threshold_rule_never_answers_when_no_threshold_is_precise_enough():
+    th, _ = choose_thresholds([0.9, 0.8], [None, None], [False, False], [False, False], 0.9, 0.6, 0.1)
+    assert decide(0.9, th).action == "ABSTAIN"
 
 
 @pytest.mark.parametrize("minutes,text", [(None, ""), (0.4, "just now"), (1, "1 minute ago"), (12.4, "12 minutes ago"),
-                                          (59.6, "about 1 hour ago"), (61, "about 1 hour ago"),
-                                          (150, "about 2 hours ago")])
+                                          (59.6, "about 1 hour ago"), (150, "about 2 hours ago")])
 def test_last_seen_phrase(minutes, text):
     assert last_seen_phrase(minutes) == text
 
 
-def test_spoken_replies():
+def test_spoken_replies_follow_the_project_wording():
     answer, qualify, abstain = (Decision(a, "initial", 0.5, False) for a in ("ANSWER", "QUALIFY", "ABSTAIN"))
-    assert spoken_reply(answer, "on the kitchen table", "where", 12) == "I last saw it at the kitchen table, 12 minutes ago."
-    assert spoken_reply(answer, "sofa", "where") == "I last saw it at the sofa."
-    hedge = spoken_reply(qualify, "sofa", "where", 3)
-    assert "not certain" in hedge and "3 minutes ago" in hedge
-    assert spoken_reply(abstain, "sofa", "where", 3) == ABSTAIN_REPLY
-    assert spoken_reply(answer, "not visible", "where", 3) == ABSTAIN_REPLY  # never "at the not visible"
-    assert spoken_reply(answer, "I can't see it", "scene") == ABSTAIN_REPLY
-    assert spoken_reply(answer, "yes", "yesno") == "Yes."
-    assert spoken_reply(qualify, "no", "yesno") == "Probably no, but I'm not certain."
+    assert spoken_reply(answer, "in the bag", "Where are my keys?", True, 5) == "Your keys are in the bag, last seen 5 minutes ago."
+    assert spoken_reply(answer, "desk", "Where is my phone?", True, 12) == "Your phone is at the desk, last seen 12 minutes ago."
+    assert (spoken_reply(qualify, "on the desk", "Where are my keys?", True, 5, "the photo was blurry or dark")
+            == "Probably on the desk, but the photo was blurry or dark. Check by touch.")
+    assert spoken_reply(answer, "yes", "Was Rafi here?", True, 8) == "Yes, last seen 8 minutes ago."
+    assert spoken_reply(answer, "no", "Was Rafi here?", True, 8) == "No."  # nothing was seen, so no "last seen"
+    assert spoken_reply(answer, "red", "What colour is this?", False) == "Red."
+    assert spoken_reply(abstain, "sofa", "Where are my keys?", True, 3) == ABSTAIN_REPLY
+    assert spoken_reply(answer, "not visible", "Where are my keys?", True, 3) == ABSTAIN_REPLY
 
 
-def test_off_topic_and_retake_replies():
-    assert "where are my keys" in off_topic_reply().lower()
-    assert "blurry" in retake_message("blurry")
-    assert "dark" in retake_message("dark")
+def test_qualify_reason_names_the_weakest_evidence():
+    assert qualify_reason({"conflict": 1.0}) == "the photos disagree"
+    assert qualify_reason({"conflict": 0.0, "image_quality": 0.2}) == "the photo was blurry or dark"
+    assert qualify_reason({"conflict": 0.0, "image_quality": 0.9, "visibility": 1.0, "directness": 0.0}) == \
+        "I'm guessing from what's nearby"
+
+
+def test_off_topic_reply_is_the_fixed_sentence():
+    assert off_topic_reply() == OFF_TOPIC_REPLY == "I can only answer about things around you or things you've seen."

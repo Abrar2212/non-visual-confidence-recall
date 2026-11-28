@@ -1,20 +1,20 @@
-"""Spoken wording: answers with "last seen N minutes ago", hedges, abstentions, off-topic and retake replies."""
+"""Spoken wording (no raw probabilities): answers with "last seen N minutes ago", hedges with a reason,
+VERIFY prompts, abstentions and the fixed off-topic reply."""
 from __future__ import annotations
 
+import math
 import re
 
 from fydp.decision.controller import Decision
 from fydp.models.base import is_unknown
+from fydp.pipeline.router import question_kind
 
-ABSTAIN_REPLY = "I'm not sure, so I won't guess. Try asking again, or look around with the camera first."
-OFF_TOPIC_REPLY = ("Sorry, I can only help with what is in front of you or where you left your things. "
-                   "Try asking, for example, where are my keys?")
-_RETAKE = {
-    "blurry": "The picture is blurry. Please hold the camera still and ask again.",
-    "dark": "It's too dark to see. Please turn on a light or move closer to one, then ask again.",
-    "bright": "The picture is washed out. Please turn away from the light and ask again.",
-    "no_frame": "I don't have a picture yet. Please point the camera and ask again.",
-}
+ABSTAIN_REPLY = "I can't tell reliably. Please ask someone."
+OFF_TOPIC_REPLY = "I can only answer about things around you or things you've seen."
+VERIFY_SCENE = "Hold the phone steady and move a bit closer."
+VERIFY_MEMORY = "Let me check more photos."
+NO_PHOTO = "I don't have a photo yet. Please point the phone and ask again."
+_PREPOSITION = re.compile(r"^(on|in|at|under|near|by|inside|behind|next to|beside)\b", re.IGNORECASE)
 
 
 def last_seen_phrase(minutes: float | None) -> str:
@@ -30,33 +30,50 @@ def last_seen_phrase(minutes: float | None) -> str:
     return f"about {h} hour{'s' if h != 1 else ''} ago"
 
 
+def qualify_reason(f: dict[str, float]) -> str:
+    """Plain reason for a hedge, from the weakest-looking features."""
+    if f.get("conflict"):
+        return "the photos disagree"
+    if f.get("image_quality", 1.0) < 0.4:
+        return "the photo was blurry or dark"
+    if f.get("visibility", 1.0) < 1.0:
+        return "I could only partly see it"
+    if f.get("directness", 1.0) < 1.0:
+        return "I'm guessing from what's nearby"
+    if f.get("freshness", 0.0) > math.log1p(10):
+        return "the last photo of it is old"
+    return "I'm not fully sure"
+
+
 def _place(answer: str) -> str:
-    return re.sub(r"^(it'?s |it is )?((on|in|at|near|by|under) )?(the )?", "", answer.strip().rstrip("."),
-                  flags=re.IGNORECASE)
+    text = re.sub(r"^(it'?s|it is|they'?re|they are)\s+", "", answer.strip().rstrip("."), flags=re.IGNORECASE)
+    return text if _PREPOSITION.match(text) else f"at the {re.sub(r'^the ', '', text, flags=re.IGNORECASE)}"
 
 
-def spoken_reply(d: Decision, answer: str, kind: str, last_seen_min: float | None = None) -> str:
-    """What to say for a decision; kind is 'where', 'yesno' or 'scene'."""
+def spoken_reply(d: Decision, answer: str, question: str, is_memory: bool, last_seen_min: float | None = None,
+                 reason: str = "") -> str:
+    """What to say for a decision (memory answers include 'last seen N minutes ago')."""
     if d.action == "ABSTAIN" or is_unknown(answer):
         return ABSTAIN_REPLY
-    sure = d.action == "ANSWER"
-    if kind == "yesno":
-        yes_no = answer.strip().rstrip(".").capitalize()
-        return f"{yes_no}." if sure else f"Probably {yes_no.lower()}, but I'm not certain."
-    if kind == "scene":
-        return f"{answer.strip().rstrip('.').capitalize()}." if sure else f"I think: {answer.strip()}. I'm not certain."
-    seen = last_seen_phrase(last_seen_min)
-    place = _place(answer)
-    if sure:
-        return f"I last saw it at the {place}" + (f", {seen}." if seen else ".")
-    return f"I think it's at the {place}, but I'm not certain." + (f" I last saw it there {seen}." if seen else "")
+    text = answer.strip().rstrip(".")
+    no = text.lower().split()[:1] == ["no"]  # nothing was sighted, so there is no "last seen"
+    seen = last_seen_phrase(last_seen_min) if is_memory and not no else ""
+    seen = f", last seen {seen}" if seen else ""
+    if question_kind(question) == "yesno":
+        body, check = text.split()[0].strip(",").capitalize(), "Please double-check."
+    elif is_memory:
+        m = re.search(r"\bmy\s+([a-z]+)", question.lower())
+        body = (f"Your {m.group(1)} {'are' if m.group(1).endswith('s') else 'is'} {_place(text)}" if m
+                else f"It's {_place(text)}")
+        check = "Check by touch."
+    else:
+        body, check = text[:1].upper() + text[1:], "Please double-check."
+    if d.action == "ANSWER":
+        return f"{body}{seen}."
+    hedge = _place(text) if is_memory and question_kind(question) != "yesno" else body[:1].lower() + body[1:]
+    return f"Probably {hedge}, but {reason or qualify_reason({})}. {check}"
 
 
 def off_topic_reply() -> str:
-    """Reply for questions outside the assistant's job."""
+    """The fixed reply for questions outside the assistant's job."""
     return OFF_TOPIC_REPLY
-
-
-def retake_message(reason: str) -> str:
-    """Ask the user to fix the frame: reason is 'blurry', 'dark', 'bright' or 'no_frame'."""
-    return _RETAKE.get(reason, _RETAKE["blurry"])

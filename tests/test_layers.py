@@ -5,8 +5,10 @@ from pathlib import Path
 SRC = Path(__file__).resolve().parents[1] / "src" / "fydp"
 RANK = {"config": 0, "paths": 0, "db": 1, "data": 1, "speech": 1, "memory": 2, "models": 2, "reliability": 3,
         "pipeline": 4, "decision": 4, "evaluation": 4}
-# models/prompts.py is a leaf with no fydp imports, so data/vizwiz.py may share the one prompt source.
-ALLOWED = {("data.vizwiz", "models.prompts")}
+# Leaf modules shared downwards on purpose (CLAUDE.md section 3):
+# - models/prompts.py: data/vizwiz.py builds fine-tuning data with the inference prompt
+# - evaluation/matching.py: features use the same matching rule as grading
+ALLOWED = {("data.vizwiz", "models.prompts"), ("reliability.features", "evaluation.matching")}
 
 
 def _layer(dotted: str) -> str:
@@ -34,5 +36,6 @@ def test_no_upward_imports():
     assert not bad, bad
 
 
-def test_prompts_is_a_leaf():
+def test_shared_modules_are_leaves():
     assert _fydp_imports(SRC / "models" / "prompts.py") == []
+    assert _fydp_imports(SRC / "evaluation" / "matching.py") == ["models.base"]

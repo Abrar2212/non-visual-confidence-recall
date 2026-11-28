@@ -1,4 +1,4 @@
-"""Build data/ground_truth.csv from each session's script.csv + questions.csv."""
+"""Build data/ground_truth.csv from scripts_sessions/<sid>_script.csv + _questions.csv + scene_questions.csv."""
 import argparse
 from pathlib import Path
 
@@ -14,8 +14,8 @@ def main() -> None:
     ap.add_argument("--config", default=str(DEFAULT_CONFIG))
     args = ap.parse_args()
     df = write_ground_truth(load_config(args.config))
-    tags = df["tags"].str.split(";").explode().replace("", "none").value_counts()
-    print(f"{len(df)} questions | qtype: {df['qtype'].value_counts().to_dict()} | tags: {tags.to_dict()}")
+    tags = df["difficulty_tags"].str.split(";").explode().replace("", "none").value_counts()
+    print(f"{len(df)} questions | type: {df['type'].value_counts().to_dict()} | tags: {tags.to_dict()}")
 
 
 if __name__ == "__main__":

@@ -11,7 +11,6 @@ import numpy as np
 import pandas as pd
 from sklearn.feature_extraction.text import TfidfVectorizer
 
-from fydp.data.ground_truth import load_questions
 from fydp.db import store
 from fydp.db.store import Photo
 from fydp.paths import Paths
@@ -25,7 +24,7 @@ class RetrievalParams:
     """How photos are scored for a question."""
 
     method: str = "bm25"
-    k: int = 3
+    k: int = 2
     kw_boost: float = 0.5
     recency_w: float = 0.1
     recency_tau_min: float = 30.0
@@ -82,6 +81,11 @@ def rank(photos: list[Photo], question: str, ask_t: float, params: RetrievalPara
     return [(cands[i], float(total[i])) for i in order]
 
 
+def matches(question: str, caption: str) -> bool:
+    """The caption shares at least one query word with the question."""
+    return bool(set(tokenize(question)) & set(tokenize(caption)))
+
+
 def recall_at_k(ranked: list[list[str]], evidence: list[list[str]], k: int) -> float:
     """Share of questions with at least one evidence photo in the top k."""
     return float(np.mean([bool(set(r[:k]) & set(e)) for r, e in zip(ranked, evidence)]))
@@ -100,18 +104,18 @@ def tune(cfg: dict) -> tuple[pd.DataFrame, RetrievalParams]:
     try:
         evidence = store.load_evidence(con)
         photos = {sid: store.load_photos(con, sid) for sid in store.sessions(con)}
+        questions = [q for q in store.load_questions(con) if not q.scene_photo and evidence.get(q.question_id)]
     finally:
         con.close()
-    questions = [q for q in load_questions(paths.ground_truth) if evidence.get(q.qid)]
     if not questions:
         raise ValueError("no questions with evidence: run make_gt_from_script.py and p1_build_db.py first")
-    ev = [evidence[q.qid] for q in questions]
+    ev = [evidence[q.question_id] for q in questions]
     rows = []
     g = rc["grid"]
     for method, kw_boost, recency_w, tau in itertools.product(g["method"], g["kw_boost"], g["recency_w"],
                                                               g["recency_tau_min"]):
         params = RetrievalParams(method, rc["k"], float(kw_boost), float(recency_w), float(tau))
-        ranked = [[p.photo_id for p, _ in rank(photos.get(q.session_id, []), q.text, q.t, params)] for q in questions]
+        ranked = [[p.photo_id for p, _ in rank(photos.get(q.session_id, []), q.text, q.query_time, params)] for q in questions]
         rows.append({**asdict(params), "recall_at_k": recall_at_k(ranked, ev, rc["k"]), "mrr": mrr(ranked, ev),
                      "n_questions": len(questions)})
     table = pd.DataFrame(rows)

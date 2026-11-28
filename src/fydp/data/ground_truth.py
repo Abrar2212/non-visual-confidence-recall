@@ -1,31 +1,81 @@
-"""Ground truth from session scripts + questions: latest event before the ask, evidence window, tags."""
+"""Ground truth from scripted sessions + scene questions (rules in CLAUDE.md section 5).
+
+Memory: answer = latest event for the question's subject before the ask time; evidence = photos from that
+event to +evidence_window_s. Scene: answers come from scene_questions.csv; retake = <id>_retake.jpg.
+"""
 from __future__ import annotations
 
-from dataclasses import dataclass
+import json
+import re
+from datetime import datetime
 from pathlib import Path
 
 import pandas as pd
+from PIL import Image
 
+from fydp.data.quality import brightness, to_gray
+from fydp.db.store import Question
 from fydp.paths import Paths
 
-GT_COLUMNS = ["qid", "session_id", "t", "question", "qtype", "object", "gt_answer", "event_t",
-              "evidence_ids", "tags"]
+GT_COLUMNS = ["question_id", "session_id", "question", "type", "query_time", "answer", "evidence_photo_ids",
+              "difficulty_tags", "scene_photo", "retake_photo"]
+EVENTS_FOR = {"location": ("place", "move"), "state": ("state",), "person": ("person_enter",)}
+_YESNO_START = {"is", "are", "was", "were", "did", "do", "does", "has", "have"}
+_CLOCK = re.compile(r"(\d{4}-\d{2}-\d{2})[ T](\d{1,2}:\d{2}(?::\d{2})?)")
 
 
-@dataclass(frozen=True)
-class Question:
-    """What the system is allowed to see about a question (no answer, no evidence)."""
-
-    qid: str
-    session_id: str
-    t: float
-    text: str
+def words(text: str) -> list[str]:
+    """Lowercase word tokens."""
+    return re.findall(r"[a-z0-9]+", str(text).lower())
 
 
-def latest_event(events: pd.DataFrame, obj: str, ask_t: float) -> pd.Series | None:
-    """The last scripted event for `obj` strictly before `ask_t` (a later row wins a time tie)."""
-    ev = events[(events["object"] == obj) & (events["t"] < ask_t)]
-    return None if ev.empty else ev.sort_values("t", kind="stable").iloc[-1]
+def is_yesno(question: str) -> bool:
+    """Questions starting with is/are/was/did/... expect yes or no."""
+    w = words(question)
+    return bool(w) and w[0] in _YESNO_START
+
+
+def read_script(path: Path) -> tuple[pd.DataFrame, datetime | None]:
+    """Events with t in seconds, plus the clock start from a '# 2026-12-01 10:00' first line (None if absent)."""
+    with open(path, encoding="utf-8") as f:
+        first = f.readline()
+    comment = first.lstrip().startswith("#")
+    m = _CLOCK.search(first) if comment else None
+    start = None
+    if m:
+        fmt = "%Y-%m-%d %H:%M:%S" if m.group(2).count(":") == 2 else "%Y-%m-%d %H:%M"
+        start = datetime.strptime(f"{m.group(1)} {m.group(2)}", fmt)
+    df = pd.read_csv(path, skiprows=1 if comment else 0, keep_default_na=False, dtype=str)
+    for col in ("event", "object", "value", "note"):
+        df[col] = df[col].str.strip() if col in df else ""
+    df["t"] = df["t_min"].astype(float) * 60.0
+    return df.sort_values("t", kind="stable").reset_index(drop=True), start
+
+
+def photo_offset_s(paths: Paths, sid: str, script_start: datetime | None) -> float:
+    """Seconds to add to capture times so they line up with script time (0 when either clock is unknown)."""
+    meta = paths.session_json(sid)
+    if script_start is None or not meta.exists():
+        return 0.0
+    return json.loads(meta.read_text(encoding="utf-8"))["start_ts"] - script_start.timestamp()
+
+
+def session_photos(paths: Paths, sid: str) -> pd.DataFrame:
+    """photo_id, t (seconds on the script clock), path of a session's captured photos."""
+    start = read_script(paths.script_csv(sid))[1] if paths.script_csv(sid).exists() else None
+    df = pd.read_csv(paths.photos_csv(sid), dtype={"photo_id": str, "file": str})
+    df["t"] = df["t"].astype(float) + photo_offset_s(paths, sid, start)
+    df["path"] = [str(paths.photos_dir(sid) / f) for f in df["file"]]
+    return df[["photo_id", "t", "path"]]
+
+
+def subject_of(question: str, names: set[str]) -> str | None:
+    """The longest scripted object/person name that appears in the question."""
+    padded = f" {' '.join(words(question))} "
+    for name in sorted(names, key=lambda n: (-len(n), n)):
+        if words(name) and f" {' '.join(words(name))} " in padded:
+            return name
+    return None
 
 
 def evidence_window(photos: pd.DataFrame, event_t: float, ask_t: float, window_s: float) -> list[str]:
@@ -35,65 +85,99 @@ def evidence_window(photos: pd.DataFrame, event_t: float, ask_t: float, window_s
     return sel.sort_values("t", kind="stable")["photo_id"].astype(str).tolist()
 
 
-def gt_row(session_id: str, index: int, q: dict, events: pd.DataFrame, photos: pd.DataFrame,
-           window_s: float, stale_s: float) -> dict:
-    """One ground-truth row for question `q` of a session."""
-    obj, ask_t = str(q["object"]).strip(), float(q["t"])
-    qtype = str(q.get("qtype") or "where").strip()
-    row = {"qid": str(q.get("qid") or f"{session_id}_q{index:03d}"), "session_id": session_id, "t": ask_t,
-           "question": q["question"], "qtype": qtype, "object": obj, "gt_answer": "", "event_t": "",
-           "evidence_ids": "", "tags": "unanswerable"}
-    ev = latest_event(events, obj, ask_t)
-    if ev is None:
+def _mean_brightness(photos: pd.DataFrame, ids: list[str]) -> float:
+    values = []
+    for path in photos.set_index("photo_id").loc[ids, "path"]:
+        with Image.open(path) as im:
+            values.append(brightness(to_gray(im)))
+    return sum(values) / len(values)
+
+
+def memory_row(sid: str, q: dict, events: pd.DataFrame, photos: pd.DataFrame, g: dict, dark: float) -> dict:
+    """One ground-truth row for a scripted memory question (location | state | person)."""
+    qtype, ask = str(q["type"]).strip(), float(q["ask_t_min"]) * 60.0
+    if qtype not in EVENTS_FOR:
+        raise ValueError(f"{q['q_id']}: type must be location, state or person, not {qtype!r}")
+    row = {"question_id": str(q["q_id"]), "session_id": sid, "question": q["question"], "type": qtype,
+           "query_time": ask, "answer": "no" if qtype == "person" else "", "evidence_photo_ids": "",
+           "difficulty_tags": "person" if qtype == "person" else "", "scene_photo": "", "retake_photo": ""}
+    subj = subject_of(q["question"], set(events["object"]) - {""})
+    if subj is None:
         return row
-    tags = []
-    if int(((events["object"] == obj) & (events["t"] < ask_t)).sum()) > 1:
-        tags.append("moved")
-    if ask_t - float(ev["t"]) > stale_s:
-        tags.append("stale")
-    evidence = evidence_window(photos, float(ev["t"]), ask_t, window_s)
-    if not evidence:
-        tags.append("no_evidence")
-    loc = str(ev["location"]).strip()
-    if qtype == "yesno":
-        answer = "yes" if loc == str(q.get("location") or "").strip() else "no"
+    mine = events[events["object"] == subj]
+    hit = mine[mine["event"].isin(EVENTS_FOR[qtype]) & (mine["t"] < ask)]
+    if hit.empty:
+        return row
+    ev = hit.iloc[-1]
+    if qtype == "person":
+        answer = "yes"
+    elif is_yesno(q["question"]):
+        answer = "yes" if set(words(ev["value"])) <= set(words(q["question"])) else "no"
     else:
-        answer = loc
-    row.update(gt_answer=answer, event_t=float(ev["t"]), evidence_ids=";".join(evidence), tags=";".join(tags))
+        answer = ev["value"]
+    evidence = evidence_window(photos, float(ev["t"]), ask, g["evidence_window_s"])
+    tags = []
+    if int(((mine["event"] == "move") & (mine["t"] < ask)).sum()) >= 2:
+        tags.append("moved_twice")
+    if ask - float(ev["t"]) >= g["long_gap_s"]:
+        tags.append("long_gap")
+    if mine["note"].str.contains("lookalike", case=False).any():
+        tags.append("lookalike")
+    if evidence and _mean_brightness(photos, evidence) < dark:
+        tags.append("dark")
+    if qtype == "person":
+        tags.append("person")
+    row.update(answer=answer, evidence_photo_ids=";".join(evidence), difficulty_tags=";".join(tags))
     return row
 
 
-def build_ground_truth(paths: Paths, window_s: float, stale_s: float) -> pd.DataFrame:
-    """Ground truth for every session that has a questions.csv."""
+def scene_rows(paths: Paths) -> list[dict]:
+    """Ground-truth rows from scene_questions.csv (q_id, group, photo, question, answer)."""
+    if not paths.scene_questions.exists():
+        return []
     rows = []
-    for sid in paths.sessions():
-        if not paths.questions_csv(sid).exists():
-            continue
-        events = pd.read_csv(paths.script_csv(sid))
-        photos = pd.read_csv(paths.photos_csv(sid), dtype={"photo_id": str})
-        questions = pd.read_csv(paths.questions_csv(sid), keep_default_na=False)
-        for i, q in enumerate(questions.to_dict("records")):
-            rows.append(gt_row(sid, i, q, events, photos, window_s, stale_s))
-    return pd.DataFrame(rows, columns=GT_COLUMNS)
+    for r in pd.read_csv(paths.scene_questions, keep_default_na=False, dtype=str).itertuples():
+        photo = Path(r.photo)
+        retake = f"{r.group}/{photo.stem}_retake{photo.suffix}"
+        rows.append({"question_id": r.q_id, "session_id": r.group, "question": r.question, "type": "scene",
+                     "query_time": 0.0, "answer": r.answer, "evidence_photo_ids": "", "difficulty_tags": "",
+                     "scene_photo": f"{r.group}/{r.photo}",
+                     "retake_photo": retake if paths.scene_file(retake).exists() else ""})
+    return rows
+
+
+def build_ground_truth(cfg: dict) -> pd.DataFrame:
+    """Ground truth for every scripted session plus the scene questions."""
+    paths, g = Paths.from_config(cfg), cfg["ground_truth"]
+    rows = []
+    for sid in paths.script_sessions():
+        if not paths.photos_csv(sid).exists():
+            raise FileNotFoundError(f"{sid} has a script but no {paths.photos_csv(sid)}")
+        events = read_script(paths.script_csv(sid))[0]
+        photos = session_photos(paths, sid)
+        questions = pd.read_csv(paths.questions_csv(sid), keep_default_na=False, dtype=str)
+        rows += [memory_row(sid, q, events, photos, g, cfg["quality"]["dark_brightness"])
+                 for q in questions.to_dict("records")]
+    return pd.DataFrame(rows + scene_rows(paths), columns=GT_COLUMNS)
 
 
 def write_ground_truth(cfg: dict) -> pd.DataFrame:
-    """Build data/ground_truth.csv from the session scripts and questions."""
-    paths, g = Paths.from_config(cfg), cfg["ground_truth"]
-    df = build_ground_truth(paths, g["evidence_window_s"], g["stale_s"])
+    """Build data/ground_truth.csv."""
+    df = build_ground_truth(cfg)
     if df.empty:
-        raise ValueError(f"no questions.csv found under {paths.data / 'sessions'}")
-    df.to_csv(paths.ground_truth, index=False)
+        raise ValueError(f"no questions found under {Paths.from_config(cfg).scripts}")
+    df.to_csv(Paths.from_config(cfg).ground_truth, index=False)
     return df
 
 
 def load_ground_truth(path: Path) -> pd.DataFrame:
     """ground_truth.csv with text columns kept as strings ('' not NaN)."""
-    return pd.read_csv(path, keep_default_na=False, dtype={c: str for c in GT_COLUMNS if c not in ("t", "event_t")})
+    return pd.read_csv(path, keep_default_na=False, dtype={c: str for c in GT_COLUMNS if c != "query_time"})
 
 
 def load_questions(path: Path) -> list[Question]:
-    """Questions only: reads no answer or evidence columns, so nothing downstream can leak them."""
-    df = pd.read_csv(path, usecols=["qid", "session_id", "t", "question"], keep_default_na=False,
-                     dtype={"qid": str, "session_id": str, "question": str})
-    return [Question(r.qid, r.session_id, float(r.t), r.question) for r in df.itertuples()]
+    """Questions only: reads no answer, type or evidence columns, so nothing downstream can leak them."""
+    df = pd.read_csv(path, usecols=["question_id", "session_id", "query_time", "question", "scene_photo",
+                                    "retake_photo"], keep_default_na=False, dtype=str)
+    return [Question(r.question_id, r.question_id, r.session_id, float(r.query_time), r.question, r.scene_photo,
+                     r.retake_photo) for r in df.itertuples()]

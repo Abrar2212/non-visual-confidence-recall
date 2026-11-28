@@ -4,9 +4,12 @@ from __future__ import annotations
 import re
 
 _SCENE = ["in front of me", "what is this", "whats this", "what am i holding", "read this", "read the",
-          "what colour", "what color", "describe", "what do you see", "what can you see", "look at this"]
+          "what colour", "what color", "describe", "what do you see", "what can you see", "look at this",
+          "this", "label", "light on", "light off"]
+# memory = object location, object state, whether a person was there
 _MEMORY = ["where", "wheres", "did i", "have i", "last saw", "last see", "left my", "put my", "leave my", "is my",
-           "are my", "find my", "seen my"]
+           "are my", "find my", "seen my", "was", "were", "did", "come in", "came in"]
+_STATE = re.compile(r"\b(is|are) the \w+( \w+)? (open|closed|on|off|locked|unlocked|empty|full)\b")
 _YESNO_START = {"is", "are", "did", "do", "does", "have", "has", "was", "were", "can", "could"}
 
 
@@ -23,7 +26,7 @@ def route(text: str) -> str:
     t = _clean(text)
     if _has(t, _SCENE):
         return "scene"
-    if _has(t, _MEMORY):
+    if _has(t, _MEMORY) or _STATE.search(t):
         return "memory"
     return "off-topic"
 

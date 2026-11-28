@@ -47,7 +47,7 @@ def test_posix_absolute_paths_are_kept_on_any_os():
 
 def test_lists_replace_so_synthetic_uses_only_mock_models():
     cfg = load_config(CONFIGS / "synthetic.yaml")
-    assert [m["type"] for m in cfg["models"]["answerers"]] == ["mock", "mock"]
+    assert [m["type"] for m in cfg["models"]["answerers"]] == ["mock", "mock", "mock"]
     assert cfg["reliability"]["classifiers"] == load_config(CONFIGS / "base.yaml")["reliability"]["classifiers"]
 
 

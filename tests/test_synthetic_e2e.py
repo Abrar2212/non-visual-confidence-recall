@@ -9,7 +9,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 GOLDEN = ROOT / "golden_results"
-MODELS = ["mock-strong", "mock-weak"]
+MODELS = ["mock_base", "mock_ft", "mock_gemma"]
 
 pytestmark = pytest.mark.skipif(
     not GOLDEN.exists(),

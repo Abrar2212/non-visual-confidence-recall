@@ -1,29 +1,35 @@
-"""No reliability feature may read ground truth or evidence ids."""
+"""No reliability feature may read ground truth or evidence ids; self-confidence is not a feature."""
 import inspect
+import math
 
-from fydp.data.ground_truth import Question
-from fydp.db.store import Photo
+from fydp.db.store import Photo, Question
 from fydp.models.base import VLMClient
-from fydp.pipeline.answering import initial_stage, verify_stage
+from fydp.pipeline.answering import run_calls, verify_photos
 from fydp.reliability import features
 from fydp.reliability.features import FEATURES, build_feature_table, stage_features
 
-GT_KEYS = {"gt_answer", "evidence_ids", "evidence", "event_t", "tags", "object", "qtype", "correct"}
+GT_KEYS = {"answer_gold", "gold", "evidence_photo_ids", "difficulty_tags", "type", "correct"}
+A = {"n_reask": 2, "perphoto_cap": 2}
 
 
 class FakeClient(VLMClient):
     name = "fake"
 
     def chat(self, prompt, image_paths):
-        return '{"answer": "sofa", "confidence": 0.7}'
+        return '{"answer": "on the sofa", "visible": "partial", "directness": 1, "evidence_photo": "P2", "confidence": 0.7}'
+
+
+def _photos(n: int = 6) -> list[tuple[Photo, float]]:
+    return [(Photo(f"p{i}", "S01", 60.0 * i, "unused.jpg", quality=0.5, image_quality=0.1 * i, caption="keys on sofa"),
+             2.0 - 0.3 * i) for i in range(n)]
 
 
 def _record() -> dict:
-    q = Question("q1", "s01", 600.0, "Where are my keys?")
-    retrieved = [(Photo(f"p{i}", "s01", 100.0 * i, "unused.jpg", quality=0.5 + 0.1 * i), 1.0 - 0.1 * i)
-                 for i in range(4)]
-    client = FakeClient()
-    return verify_stage(client, q, initial_stage(client, q, retrieved, k=2, n_reask=2), retrieved)
+    q = Question("q1", "q1", "S01", 600.0, "Where are my keys?")
+    ranked = _photos()
+    initial = run_calls(FakeClient(), q, ranked[:2], True, A)
+    return {"question_id": "q1", "source_id": "q1", "session_id": "S01", "query_time": 600.0, "route": "memory",
+            "initial": initial, "verify": run_calls(FakeClient(), q, verify_photos(ranked, initial, 2, 4, q.text), True, A)}
 
 
 def _keys(obj) -> set:
@@ -34,26 +40,45 @@ def _keys(obj) -> set:
     return set()
 
 
+def test_memory_stage_makes_five_calls_worth_of_answers():
+    s = _record()["initial"]
+    assert len(s["photos"]) == 2 and len(s["reasks"]) == 2 and len(s["per_photo"]) == 2
+
+
+def test_memory_verify_adds_newer_photos_and_top_2k():
+    rec = _record()
+    # evidence = P2 = p1 (t = 60); newer matching photos p4, p5 (outside the top 4) come first, newest first
+    assert [p["photo_id"] for p in rec["verify"]["photos"]] == ["p5", "p4", "p0", "p1", "p2", "p3"]
+
+
+def test_features_follow_the_definitions():
+    f = stage_features(_record(), "initial", ["sofa", "desk"])
+    assert f["image_quality"] == 0.1                       # of the evidence photo P2 = p1
+    assert (f["visibility"], f["directness"], f["is_memory"]) == (0.5, 1.0, 1.0)
+    assert f["retrieval_score"] == 2.0 and math.isclose(f["retrieval_margin"], 0.3)
+    assert math.isclose(f["freshness"], math.log1p(9.0))   # (600 - 60) s = 9 min
+    assert (f["consistency"], f["conflict"], f["model_agreement"]) == (1.0, 0.0, 0.5)
+
+
 def test_answer_records_carry_no_ground_truth():
     assert not _keys(_record()) & GT_KEYS
 
 
 def test_features_do_not_change_when_ground_truth_is_added():
     rec = _record()
-    poisoned = {**rec, "gt_answer": "desk", "evidence_ids": "p1;p2", "correct": 1, "tags": "moved", "qtype": "where"}
+    poisoned = {**rec, "gold": "desk", "evidence_photo_ids": "p1;p2", "correct": 1, "type": "location"}
     for stage in ("initial", "verify"):
-        assert stage_features(rec, stage) == stage_features(poisoned, stage)
+        assert stage_features(rec, stage, []) == stage_features(poisoned, stage, [])
 
 
-def test_feature_table_has_exactly_the_ten_features():
-    df = build_feature_table([_record()])
-    assert len(FEATURES) == 10
-    assert list(df.columns) == ["qid", "session_id", "stage", "answer", *FEATURES]
-    assert not set(df.columns) & GT_KEYS
+def test_self_confidence_is_a_baseline_column_not_a_feature():
+    df = build_feature_table({"a": [_record()], "b": [_record()]})
+    assert len(FEATURES) == 10 and "self_conf" not in FEATURES and "confidence" not in FEATURES
+    assert df["self_conf"].eq(0.7).all() and df["model_agreement"].eq(1.0).all()
 
 
 def test_feature_code_never_touches_ground_truth():
     src = inspect.getsource(features)
-    for word in ("gt_answer", "evidence", "ground_truth", "load_ground_truth", "synthetic_truth", "fydp.data",
-                 "fydp.evaluation"):
+    for word in ("gold", "evidence_photo_ids", "ground_truth", "synthetic_truth", "fydp.data"):
         assert word not in src, word
+    assert '"confidence"' not in inspect.getsource(stage_features)  # self-confidence never feeds a feature

@@ -8,32 +8,44 @@ import json
 
 UNKNOWN_ANSWER = "not visible"
 
-SYSTEM = "You help a blind user find their belongings using photos from their wearable camera."
+SYSTEM = "You help a blind user find their things and understand their surroundings, using photos from their phone."
 
+_SCENE_JSON = '{"answer": "...", "visible": "clear|partial|not visible", "directness": 1 or 0, "confidence": 0.0-1.0}'
+_MEMORY_JSON = ('{"answer": "...", "visible": "clear|partial|not visible", "directness": 1 or 0, '
+                '"evidence_photo": "P1", "confidence": 0.0-1.0}')
 _RULES = (
-    'Reply with JSON only: {"answer": "<short answer>", "confidence": <number from 0 to 1>}. '
-    'For "where" questions give the place, e.g. "kitchen table". For yes/no questions answer "yes" or "no". '
-    f'If the photos do not show it, answer "{UNKNOWN_ANSWER}".'
+    "answer: short. For where-questions give the place with a preposition, e.g. \"on the kitchen table\". "
+    "For yes/no questions start with yes or no. "
+    f"Say \"{UNKNOWN_ANSWER}\" if you cannot see it.\n"
+    "visible: how well you can see what the answer is about.\n"
+    "directness: 1 if you read the answer straight off the photo, 0 if you inferred or guessed it.\n"
+    "confidence: how likely your answer is right."
 )
+_MEMORY_RULE = ("These photos were taken earlier. If they disagree, trust the newest photo that shows it. "
+                "evidence_photo: the label of the photo you used.")
 
-# variant 0 = initial ask; 1.. = re-asks (paraphrases) used for consistency features
+# variant 0 = the joint answer; 1.. = re-phrased re-asks (consistency feature)
 VARIANTS = [
-    "Look at the {n} photo(s) and answer the question.\nQuestion: {q}",
-    "Using only what is visible in these {n} photo(s), answer.\nQuestion: {q}",
-    "The user cannot see. Check the {n} photo(s) carefully.\nQuestion: {q}",
+    "Question: {q}",
+    "Answer using only what you can see. Question: {q}",
+    "The user is blind and cannot check your answer. Question: {q}",
 ]
 
-_VERIFY = 'A first look suggested the answer "{c}". Check the {n} photo(s) again and give your own answer.\nQuestion: {q}'
-
-CAPTION_PROMPT = "Describe this photo in one sentence: the place, and every object you can see."
+CAPTION_PROMPT = "Describe this photo in one sentence: the place, every object you can see, and any people."
 
 
-def answer_prompt(question: str, n_images: int, variant: int = 0, candidate: str | None = None) -> str:
-    """User prompt for answering `question` from `n_images` photos (verify stage when `candidate` given)."""
-    template = _VERIFY if candidate is not None else VARIANTS[variant % len(VARIANTS)]
-    return template.format(n=n_images, q=question.strip(), c=candidate) + "\n" + _RULES
+def answer_prompt(question: str, photo_ages_min: list[float] | None = None, variant: int = 0) -> str:
+    """Scene prompt (one photo taken now) or memory prompt (labelled photos with their age in minutes)."""
+    if photo_ages_min is None:
+        head, schema = "You get one photo taken just now.", _SCENE_JSON
+    else:
+        labels = "\n".join(f"P{i + 1}: taken {age:.0f} min before the question" for i, age in enumerate(photo_ages_min))
+        head, schema = f"You get {len(photo_ages_min)} photo(s):\n{labels}\n{_MEMORY_RULE}", _MEMORY_JSON
+    question_line = VARIANTS[variant % len(VARIANTS)].format(q=question.strip())
+    return f"{head}\n{question_line}\nReply with JSON only: {schema}\n{_RULES}"
 
 
-def format_target(answer: str, confidence: float) -> str:
-    """The exact JSON a model should reply with (the fine-tuning target)."""
-    return json.dumps({"answer": answer, "confidence": round(float(confidence), 2)})
+def format_target(answer: str, visible: str, directness: int, confidence: float) -> str:
+    """The exact JSON a scene/VizWiz reply should be (the fine-tuning target); confidence rounded to 0.1."""
+    return json.dumps({"answer": answer, "visible": visible, "directness": int(directness),
+                       "confidence": round(float(confidence), 1)})

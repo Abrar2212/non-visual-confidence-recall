@@ -5,35 +5,52 @@ seed: 42
 
 capture:
   ipcam_url: null          # set per device, e.g. http://<phone-ip>:8080/shot.jpg (IP Webcam app)
-  interval_s: 5
+  interval_s: 5            # one photo every 5 s
   timeout_s: 10
 
 quality:
-  blur_ref: 150.0          # Laplacian variance treated as fully sharp
-  min_quality: 0.15        # below this a photo is unusable: not indexed, its evidence is dropped
+  blur_ref: 150.0          # Laplacian variance treated as fully sharp (usability gate)
+  min_quality: 0.15        # below this a memory photo is unusable: not indexed, its evidence is dropped
   dedup_hamming: 6         # pHash distance to the previous kept photo that counts as a duplicate
+  clip_low: 5              # pixel values <= this count as clipped black
+  clip_high: 250           # pixel values >= this count as clipped white
+  dark_brightness: 0.25    # "dark" difficulty tag when evidence photos are darker than this
 
-augment:                   # p1_build_db.py --augment
-  fraction: 0.2
-  kinds: [blur, dark, bright, noise]
+augment:                   # p1_build_db.py --augment: degraded copies of scene photos (retake = clear original)
+  fraction: 0.5
+  kinds: [blur, dark, half]
 
 ground_truth:
-  evidence_window_s: 60    # photos from the event until this many seconds later are evidence
-  stale_s: 1800            # tag "stale" when the event is older than this at ask time
+  evidence_window_s: 20    # evidence = photos from the event to +20 s
+  long_gap_s: 600          # "long_gap" tag: event 10+ min before the question
 
 models:
   captioner:
-    name: qwen3vl-8b-captioner
+    name: qwen3vl_4b
     type: openai_compat
-    model: qwen3-vl:8b
+    model: qwen3-vl:4b-instruct
     base_url: http://localhost:11434/v1
     timeout_s: 180
     temperature: 0.0
     max_tokens: 256
-  answerers:               # a list, so a device file replaces it wholesale
-    - name: qwen3vl-8b
+  answerers:               # a list, so a device file replaces it wholesale; check tags with `ollama list`
+    - name: qwen3vl_4b
       type: openai_compat
-      model: qwen3-vl:8b
+      model: qwen3-vl:4b-instruct
+      base_url: http://localhost:11434/v1
+      timeout_s: 180
+      temperature: 0.0
+      max_tokens: 256
+    - name: qwen3vl_ft
+      type: openai_compat
+      model: qwen3vl-ft
+      base_url: http://localhost:11434/v1
+      timeout_s: 180
+      temperature: 0.0
+      max_tokens: 256
+    - name: gemma3_4b
+      type: openai_compat
+      model: gemma3:4b
       base_url: http://localhost:11434/v1
       timeout_s: 180
       temperature: 0.0
@@ -41,7 +58,7 @@ models:
 
 retrieval:                 # defaults; p1_tune_retrieval.py writes the tuned choice to results/p1
   method: bm25
-  k: 3
+  k: 2
   kw_boost: 0.5
   recency_w: 0.1
   recency_tau_min: 30
@@ -52,23 +69,19 @@ retrieval:                 # defaults; p1_tune_retrieval.py writes the tuned cho
     recency_tau_min: [10, 60]
 
 answering:
-  k_verify: 6              # photos used by the verify stage (initial stage uses retrieval.k)
-  n_reask: 2
+  n_reask: 2               # re-phrased re-asks per stage
+  perphoto_cap: 2          # single-photo calls per memory stage
+  verify_newer_cap: 4      # at most this many newer matching photos added by memory VERIFY
 
 reliability:
-  outer_folds: 5           # GroupKFold by session
+  outer_folds: 5           # GroupKFold by session / scene group (5 sessions + 6 scene groups = 11 groups)
   inner_folds: 3
-  classifiers: [logreg, rf, gb, svm, knn]
+  classifiers: [logreg, rf, gb, svm, mlp]
 
-controller:
-  grid_step: 0.05
-  utility:
-    answer_correct: 1.0
-    answer_wrong: -2.0
-    qualify_correct: 0.6
-    qualify_wrong: -0.5
-    abstain: 0.0
-    verify_cost: 0.1
+controller:                # lowest tau_A with ANSWER precision >= target; lowest tau_Q with QUALIFY precision >= target
+  answer_precision: 0.90
+  qualify_precision: 0.60
+  grid_step: 0.01
 
 evaluation:
   ece_bins: 10
@@ -78,9 +91,17 @@ speech:
   whisper_model: small
   tts_rate: 175
 
+vizwiz:                    # scripts/make_vizwiz_sft.py
+  n_answerable: 2000
+  n_unanswerable: 500
+  n_val: 200
+
 synthetic:                 # scripts/make_synthetic.py
-  n_sessions: 6
-  duration_min: 30
-  photo_every_s: 30
-  questions_per_session: 12
-  degrade_fraction: 0.15
+  n_sessions: 5
+  duration_min: 14
+  photo_every_s: 5
+  degrade_fraction: 0.1
+  questions: {location: 6, state: 3, person: 3}   # per session
+  scene_groups: 6
+  photos_per_group: 10
+  degraded_per_group: 6

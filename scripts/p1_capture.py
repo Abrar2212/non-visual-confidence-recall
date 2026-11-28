@@ -1,4 +1,4 @@
-"""Phase 1: save IP-camera snapshots into data/sessions/<session>/ until Ctrl+C."""
+"""Phase 1: save an IP-camera snapshot every capture.interval_s seconds into photos/<session>/ (Ctrl+C stops)."""
 import argparse
 import sys
 from datetime import datetime
@@ -17,15 +17,16 @@ def main() -> None:
     ap.add_argument("--config", default=str(DEFAULT_CONFIG))
     ap.add_argument("--session", default=datetime.now().strftime("%Y%m%d_%H%M"),
                     help="session id (an existing session is resumed)")
-    ap.add_argument("--max-shots", type=int, default=None)
+    ap.add_argument("--minutes", type=float, default=None, help="stop after this many minutes")
     args = ap.parse_args()
     cfg = load_config(args.config)
     c = cfg["capture"]
     if not c.get("ipcam_url"):
         sys.exit(f"set capture.ipcam_url in {args.config}")
-    folder = Paths.from_config(cfg).session(args.session)
+    folder = Paths.from_config(cfg).photos_dir(args.session)
+    shots = None if args.minutes is None else int(args.minutes * 60 / c["interval_s"])
     try:
-        n = capture_loop(c["ipcam_url"], folder, c["interval_s"], c["timeout_s"], args.max_shots)
+        n = capture_loop(c["ipcam_url"], folder, c["interval_s"], c["timeout_s"], shots)
         print(f"saved {n} frames to {folder}")
     except KeyboardInterrupt:
         print(f"\nstopped; frames are in {folder}")

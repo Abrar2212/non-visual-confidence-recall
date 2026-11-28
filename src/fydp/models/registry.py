@@ -14,7 +14,8 @@ def build_client(spec: dict, cfg: dict) -> VLMClient:
         return OpenAICompatClient(name, spec["model"], spec["base_url"], spec.get("timeout_s", 180),
                                   spec.get("temperature", 0.0), spec.get("max_tokens", 256))
     if spec["type"] == "mock":
-        return MockVLM(name, Paths.from_config(cfg).synthetic_truth, spec.get("skill", 0.8), cfg["seed"])
+        return MockVLM(name, Paths.from_config(cfg).synthetic_truth, spec.get("skill", 0.8), cfg["seed"],
+                       spec.get("overconf", 0.0))
     raise ValueError(f"unknown model type {spec['type']!r} for {name!r} (expected openai_compat or mock)")
 
 

@@ -68,7 +68,7 @@ voice question
 ```
 
 Threshold rule: lowest tau_A with ANSWER precision >= 0.90; lowest tau_Q with QUALIFY precision >= 0.60
-(grids in `config.yaml` under `controller`).
+(grid step and targets in `configs/base.yaml` under `controller`).
 
 ### The 10 reliability features
 
@@ -221,8 +221,8 @@ captions, questions, model answers, features, decisions. Photos stay as files; D
 
 - Code: private GitHub repo `fydp_v2`. `git pull` before work, `git push` after.
 - Data: Google Drive `FYDP_data/` = `photos/ scene/ vizwiz/ scripts_sessions/ results/ models/`.
-- Configs: `config_pc.yaml`, `config_colab.yaml` (`/content/drive/MyDrive/FYDP_data`),
-  `config_demo_laptop.yaml`. Paths come from config, never hardcoded.
+- Configs: `configs/pc.yaml`, `configs/colab.yaml` (`/content/drive/MyDrive/FYDP_data`),
+  `configs/demo_laptop.yaml`, all extending `configs/base.yaml`. Paths come from config, never hardcoded.
 
 **Rules (do not break):**
 1. Never commit `data/`, `results/`, `models/`, `demo_data/`, `demo_results/`, `.venv/`, `*.db`, `*.gguf`.
@@ -230,51 +230,83 @@ captions, questions, model answers, features, decisions. Photos stay as files; D
    Never open SQLite directly on a synced/mounted Drive path. Use journal mode DELETE, not WAL.
 3. `results/` is the only source of numbers for the report. Never type numbers from memory.
 4. Anything marked SYNTHETIC DEMO DATA never goes in the report.
-5. Training prompt text must be identical to the prompt in `fydp/vlm.py`.
+5. Training prompt text must be identical to the inference prompt: both come from `src/fydp/models/prompts.py`.
 6. Disconnect the Colab runtime when idle.
 
 ---
 
 ## 7. Code map
 
+Installable package `src/fydp/` (`pip install -e .`). Imports go one way (`tests/test_layers.py`):
+scripts -> pipeline/decision/evaluation -> reliability -> memory/models -> db/data -> config.
+
 | File | Purpose |
 |---|---|
-| fydp/common.py | config, SQLite schema, router, answer matching (`_SYNONYMS`) |
-| fydp/quality.py | blur/exposure metrics, perceptual hash, degradations |
-| fydp/retrieval.py | TF-IDF, BM25 (+dense/hybrid, unused); Recall@K, MRR; tuning grid |
-| fydp/vlm.py | VLM clients (`openai_compat` for Ollama/vLLM; remove Gemini/SmolVLM use) |
-| fydp/features.py | the 10 reliability features |
-| fydp/reliability.py | 5 classifiers, nested grouped CV, Platt scaling |
-| fydp/metrics.py | ECE, Brier, AUROC, AURC, confusion, risk-coverage, bootstrap |
-| fydp/decision.py | decision rule and spoken responses |
-| fydp/plots.py | figures |
-| fydp/speech.py | faster-whisper + pyttsx3 |
+| configs/base.yaml | every setting (models, retrieval, answering, reliability, controller, ...) |
+| configs/pc.yaml, colab.yaml, demo_laptop.yaml | `extends: base.yaml`; only paths (+ `capture.ipcam_url` on pc) |
+| configs/synthetic.yaml | SYNTHETIC DEMO DATA: demo_data/, demo_results/, mock models |
+| src/fydp/config.py | `load_config`: `extends`, deep merge, relative paths resolved from the config's folder |
+| src/fydp/paths.py | `Paths`: every file location (Drive layout photos/ scene/ scripts_sessions/ vizwiz/) |
+| src/fydp/db/schema.py, db/store.py | SQLite tables; the only db access (`connect`, journal_mode=DELETE); `Photo`, `Question` |
+| src/fydp/data/capture.py | IP Webcam snapshot and the 5-second capture loop |
+| src/fydp/data/quality.py | blur, exposure, clipping, sharpness percentile, pHash, degradations, exposure fix |
+| src/fydp/data/augment.py | blurred/dark/half-framed scene copies (retake = clear original) |
+| src/fydp/data/ground_truth.py | scripts + questions -> ground_truth.csv (section 5 rules, difficulty tags, scene merge) |
+| src/fydp/data/vizwiz.py | VizWiz -> SFT jsonl with the inference prompt |
+| src/fydp/data/synthetic.py | SYNTHETIC DEMO DATA in the real formats |
+| src/fydp/memory/ingest.py | dedup, quality gate, evidence repair, captions, questions table -> memory.db |
+| src/fydp/memory/captioning.py | captions through a cache in memory.db |
+| src/fydp/memory/retrieval.py | TF-IDF, BM25 + keyword boost + recency; Recall@K, MRR; tuning grid |
+| src/fydp/models/prompts.py | THE prompt text (inference and fine-tuning) |
+| src/fydp/models/base.py | `VLMClient`, `VLMAnswer` (answer, visible, directness, confidence, evidence_photo), JSON parsing |
+| src/fydp/models/openai_compat.py | Ollama / vLLM client (no cloud clients) |
+| src/fydp/models/mock.py, models/registry.py | mock VLMs for synthetic runs; clients from `models:` |
+| src/fydp/pipeline/router.py | scene / memory / off-topic |
+| src/fydp/pipeline/frame_adjust.py | scene quality gate + exposure fix |
+| src/fydp/pipeline/answering.py | call pattern per stage, VERIFY evidence (2K + newer / retake), p2 runner (resumable) |
+| src/fydp/pipeline/live.py | one live demo turn |
+| src/fydp/reliability/features.py | the 10 reliability features |
+| src/fydp/reliability/classifiers.py, calibration.py, cv.py | 5 classifiers, Platt scaling, nested GroupKFold |
+| src/fydp/decision/controller.py | ANSWER/QUALIFY/VERIFY/ABSTAIN rule, precision-target thresholds |
+| src/fydp/decision/responses.py | spoken responses ("last seen N minutes ago", reasons, off-topic) |
+| src/fydp/evaluation/matching.py | answer matching (`_SYNONYMS`, fuzzy), shared by grading and features |
+| src/fydp/evaluation/metrics.py, plots.py, ablations.py | ECE, Brier, AUROC, AURC, confusion, risk-coverage, bootstrap; figures; ablations |
+| src/fydp/evaluation/runner.py | phase 3 (`run_reliability`) and phase 4 (`run_evaluation`) |
+| src/fydp/speech/stt.py, speech/tts.py | faster-whisper, pyttsx3 |
 | scripts/p1_capture.py | photo every 5 s from IP Webcam (`capture.ipcam_url`) |
+| scripts/make_gt_from_script.py | scripts + question CSVs + photo times -> `ground_truth.csv` |
 | scripts/p1_build_db.py | dedup, quality, evidence repair, augmentation, captioning |
 | scripts/p1_tune_retrieval.py | retrieval grid, `best_retrieval.json` |
-| scripts/p2_run_models.py | all VLMs, initial + verify stages; resumable |
+| scripts/p2_run_models.py | all VLMs, initial + verify stages; resumable (`--limit`, `--skip-verify`, `--fresh`) |
 | scripts/show_answers.py | answers vs ground truth |
 | scripts/p3_reliability.py | features, classifiers, calibration, matrices |
 | scripts/p4_evaluate.py | thresholds, decision matrix, reliance, ablations |
-| scripts/demo.py | live demo (`--qid`, `--question --session`, `--ipcam`, `--listen`, `--vlm`, `--no-agreement`) |
-| scripts/make_synthetic.py, run_demo.sh | synthetic data and full test run |
+| scripts/demo.py | live demo (`--qid`, `--question --session`, `--ipcam`, `--wav`, `--vlm`, `--no-agreement`) |
+| scripts/make_vizwiz_sft.py | VizWiz train/val -> SFT jsonl |
+| scripts/make_synthetic.py, run_synthetic.py | synthetic data; full synthetic run (replaces run_demo.sh) |
+| tests/ | `pytest -q`; `test_synthetic_e2e.py` compares a fresh run to `golden_results/` |
 
 ### Code still to write (task queue)
 
-- [ ] `.gitignore`, three device configs, models block -> 3 Ollama models, captioner -> qwen3vl_4b,
+- [x] `.gitignore`, three device configs, models block -> 3 Ollama models, captioner -> qwen3vl_4b,
       retrieval grid -> TF-IDF/BM25 only.
-- [ ] `scripts/make_gt_from_script.py` — scripts + question CSVs + photo timestamps -> `data/ground_truth.csv`
-      (rules in section 5), auto difficulty tags, merges `scene_questions.csv`.
-- [ ] `scripts/make_vizwiz_sft.py` — VizWiz train -> `vizwiz_sft_train.jsonl`, val -> `vizwiz_sft_val.jsonl`.
+- [x] `scripts/make_gt_from_script.py` — scripts + question CSVs + photo timestamps -> `data/ground_truth.csv`
+      (rules in section 5), auto difficulty tags, merges `scene_questions.csv`. (Tested on synthetic data only.)
+- [x] `scripts/make_vizwiz_sft.py` — VizWiz train -> `vizwiz_sft_train.jsonl`, val -> `vizwiz_sft_val.jsonl`.
       Target JSON: answer = majority of 10 ("not visible" if unanswerable), visible, directness,
-      confidence = agreement share rounded to 0.1.
-- [ ] `notebooks/finetune_qwen3vl.ipynb` — Unsloth `FastVisionModel`, `unsloth/Qwen3-VL-4B-Instruct`,
+      confidence = agreement share rounded to 0.1. (Not yet run on the real VizWiz download.)
+- [ ] `notebooks/finetune_qwen3vl.ipynb` — written (Unsloth `FastVisionModel`, `unsloth/Qwen3-VL-4B-Instruct`,
       4-bit, LoRA r=16 alpha=16, language layers only; dry run 50 examples/20 steps; full: 1 epoch,
       batch 2, grad accum 4, lr 2e-4, checkpoint to Drive every 100 steps; merge 16-bit; GGUF q4_K_M
-      (+ mmproj); Ollama Modelfile. Check current Unsloth docs first (APIs change).
-- [ ] `notebooks/colab_runs.ipynb` — mount Drive, clone/pull, install + start Ollama, copy
-      `memory.db` local, run a script, copy back hourly.
-- [ ] Demo: off-topic guard in the router; "last seen N minutes ago" in memory replies.
+      (+ mmproj); Ollama Modelfile). Not run yet: check current Unsloth docs first (APIs change).
+- [ ] `notebooks/colab_runs.ipynb` — written (mount Drive, clone/pull, install + start Ollama, copy
+      `memory.db` local, run the scripts, copy back hourly). Not run yet.
+- [x] Demo: off-topic guard in the router; "last seen N minutes ago" in memory replies.
+- [ ] Demo `--listen N` (record from the microphone); today the demo takes `--question` or `--wav`.
+- [ ] Report files from the output mapping (section 8): `.md` matrices, `router_confusion.png`,
+      `accuracy_by_type.png`, `confusion_*.png`, `feature_importance_<vlm>.csv`, `reliance.md`
+      (the numbers already exist as CSV in results/p1–p4).
+- [ ] `requirements-lock.txt` (`pip freeze` on the work PC).
 - [ ] Update Chapter 4 (`chapter4_photo_based.tex`): local models, fine-tuning, 10 features,
       5 classifiers, new threshold rule (Eq. 4.1), per-question error rates.
 
@@ -301,29 +333,34 @@ Each week has a "done when" check. If it fails, apply the cut before moving on.
 ```bash
 # setup (Windows)
 py -3.11 -m venv .venv && .venv\Scripts\activate
+pip install -e .
 pip install -r requirements.txt -r requirements-models.txt
 pip freeze > requirements-lock.txt
 
-# Phase 1
+# synthetic check (before and after every change)
+python scripts/run_synthetic.py
+pytest -q
+
+# Phase 1 (default --config is configs/pc.yaml)
 python scripts/p1_capture.py --session S01 --minutes 14
-python scripts/make_gt_from_script.py                      # NEW
-python scripts/p1_build_db.py --augment --config config_colab.yaml
+python scripts/make_gt_from_script.py
+python scripts/p1_build_db.py --augment --config configs/colab.yaml
 python scripts/p1_tune_retrieval.py
 
 # Phase 2
-python scripts/p2_run_models.py --limit 10 --skip-verify   # smoke test
-python scripts/p2_run_models.py --config config_colab.yaml # full run
+python scripts/p2_run_models.py --limit 10 --skip-verify      # smoke test
+python scripts/p2_run_models.py --config configs/colab.yaml   # full run (resumable; --fresh to restart)
 python scripts/show_answers.py --limit 6
 
 # Phase 3-4
-python scripts/p3_reliability.py --config config_pc.yaml
-python scripts/p4_evaluate.py --config config_pc.yaml
+python scripts/p3_reliability.py --config configs/pc.yaml
+python scripts/p4_evaluate.py --config configs/pc.yaml
 
-# demo
+# demo (default --config is configs/demo_laptop.yaml)
 python scripts/demo.py --qid S03_Q02
 python scripts/demo.py --question "Where did I leave my keys?" --session S03
 python scripts/demo.py --question "What is this?" --ipcam
-python scripts/demo.py --listen 5 --session S03 --no-agreement
+python scripts/demo.py --wav question.wav --session S03 --no-agreement
 ```
 
 ### Output -> report mapping
@@ -344,7 +381,7 @@ python scripts/demo.py --listen 5 --session S03 --no-agreement
 
 ## 9. Instructions for the coding agent
 
-- Before changing code, run the synthetic pipeline (`run_demo.sh` steps) and keep it passing after.
+- Before changing code, run the synthetic pipeline (`python scripts/run_synthetic.py`, `pytest -q`) and keep it passing after.
 - Small, focused changes. Explain what changed and why in the commit message.
 - Read config from YAML; no hardcoded paths, model names or thresholds.
 - Never add cloud API calls or keys.

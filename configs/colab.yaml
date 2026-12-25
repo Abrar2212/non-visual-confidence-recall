@@ -1,7 +1,12 @@
-# Google Colab. Data is read from Drive; results (incl. memory.db) stay on local disk while running
-# because SQLite on a Drive mount is slow and fragile. notebooks/colab_runs.ipynb copies them back.
+# Google Colab.
+# Storage architecture:
+#   - Persistent archive (Drive): /content/drive/MyDrive/FYDP_data/
+#       Holds VizWiz .zip files, captured photos/, scene/, scripts_sessions/, exported models/, synced results/.
+#   - Fast local SSD (/content/):
+#       notebooks/colab_runs.ipynb and notebooks/finetune_qwen3vl.ipynb stage active inputs to /content/data
+#       and keep active results (incl. SQLite memory.db) in /content/results, syncing results back to Drive.
 extends: base.yaml
 paths:
-  data: /content/drive/MyDrive/FYDP_data
+  data: /content/data
   results: /content/results
   models: /content/drive/MyDrive/FYDP_data/models

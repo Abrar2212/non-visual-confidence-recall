@@ -26,31 +26,31 @@ ground_truth:
 
 models:
   captioner:
-    name: qwen3vl_4b
+    name: qwen35_4b
     type: openai_compat
-    model: qwen3-vl:4b-instruct
+    model: qwen3.5:4b
     base_url: http://localhost:11434/v1
     timeout_s: 180
     temperature: 0.0
     max_tokens: 256
   answerers:               # a list, so a device file replaces it wholesale; check tags with `ollama list`
-    - name: qwen3vl_4b
+    - name: qwen35_4b
       type: openai_compat
-      model: qwen3-vl:4b-instruct
+      model: qwen3.5:4b
       base_url: http://localhost:11434/v1
       timeout_s: 180
       temperature: 0.0
       max_tokens: 256
-    - name: qwen3vl_ft
+    - name: qwen35_ft
       type: openai_compat
-      model: qwen3vl-ft
-      base_url: http://localhost:11434/v1
+      model: qwen35-ft
+      base_url: http://localhost:8080/v1   # llama.cpp llama-server (model + separate mmproj GGUF)
       timeout_s: 180
       temperature: 0.0
       max_tokens: 256
-    - name: gemma3_4b
+    - name: gemma4_e4b
       type: openai_compat
-      model: gemma3:4b
+      model: gemma4:e4b
       base_url: http://localhost:11434/v1
       timeout_s: 180
       temperature: 0.0
@@ -95,7 +95,7 @@ speech:
 vizwiz:                    # scripts/make_vizwiz_sft.py
   n_answerable: 2000
   n_unanswerable: 500
-  n_val: 200
+  n_val: 400               # PDF Phase 1.1: 300-500 validation questions
 
 synthetic:                 # scripts/make_synthetic.py
   n_sessions: 5

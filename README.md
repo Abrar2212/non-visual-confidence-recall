@@ -16,12 +16,19 @@ cd non-visual-confidence-recall
 pip install -e .
 pip install -r requirements.txt            # adds pytest
 pip install -r requirements-models.txt     # optional: speech for the live demo
-ollama pull qwen3-vl:4b-instruct && ollama pull gemma3:4b
+ollama pull qwen3.5:4b && ollama pull gemma4:e4b
+# Fine-tuned Qwen3.5 4B (qwen35_ft) is served separately via llama.cpp llama-server on :8080/v1
 ```
 
 Same versions the tests passed with: `pip install -r requirements-lock.txt` then `pip install -e . --no-deps`.
 
-**Colab:** `notebooks/colab_runs.ipynb` (runs), `notebooks/finetune_qwen3vl.ipynb` (LoRA → GGUF → Ollama).
+**Colab:** `notebooks/colab_runs.ipynb` (pipeline runs), `notebooks/finetune_qwen3vl.ipynb` (16-bit LoRA → 4-bit GGUF + `mmproj` → `llama-server`).
+
+- **Private repo access:** add a read-only GitHub PAT as `GITHUB_TOKEN` in Colab **Secrets** (key icon on the left) and toggle **Notebook access** ON.
+- **Storage layout:** raw VizWiz archives live in `MyDrive/FYDP final documents/Dataset/` (`train.zip`, `val.zip`, `Annotations.zip` for VQA, `annotations.zip` for image-quality labels, `VizWiz_quality_issues_train_val_test.csv`); staged sessions, `vizwiz_sft_*.jsonl`, exported models, and synced results live in `MyDrive/FYDP_data/`. Both notebooks extract/stage active data onto fast local SSD (`/content/data`, `/content/results`) and sync results back to Drive.
+- **Sharing the notebook:** `GITHUB_TOKEN` is stored in your personal Colab Secrets and is never shared. Share as **Viewer/Commenter**; teammates who want to run it need Drive folder access plus their own `GITHUB_TOKEN` secret.
+
+> **Note:** VizWiz-Image Quality Issues' `annotations.zip` (296 KB) only contains flaw labels (`flaws`, `unrecognizable`). For `make_vizwiz_sft.py`, keep the official **VizWiz-VQA** `Annotations.zip` (1.71 MB, `question` + `answers`) alongside it.
 
 ## Check that it works (no GPU, no network)
 

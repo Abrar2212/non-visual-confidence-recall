@@ -13,6 +13,7 @@ ENV/
 
 # Project data and outputs (leading slash: don't ignore src/fydp/data or src/fydp/models)
 /data/
+/Dataset/
 /results/
 /models/
 /demo_data/

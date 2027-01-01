@@ -62,3 +62,54 @@ def decision_plot(matrix: pd.DataFrame, path: Path) -> None:
     ax.tick_params(axis="x", rotation=30)
     ax.legend(fontsize=8)
     _save(fig, path)
+
+
+def accuracy_by_type_plot(table: pd.DataFrame, path: Path) -> None:
+    """Grouped bar chart of initial accuracy by question type for each answerer."""
+    piv = table.pivot(index="type", columns="model", values="accuracy").fillna(0.0)
+    fig, ax = plt.subplots(figsize=(6, 3.8))
+    x = np.arange(len(piv.index))
+    w = 0.8 / max(1, len(piv.columns))
+    for i, col in enumerate(piv.columns):
+        ax.bar(x + (i - (len(piv.columns) - 1) / 2) * w, piv[col].to_numpy(float), width=w, label=str(col))
+    ax.set_xticks(x)
+    ax.set_xticklabels(piv.index)
+    ax.set(ylabel="accuracy", ylim=(0, 1))
+    ax.legend(fontsize=8)
+    _save(fig, path)
+
+
+def confusion_matrix_plot(tp: int, fp: int, tn: int, fn: int, title: str, path: Path) -> None:
+    """Annotated 2x2 confusion matrix for predicted-correct vs actual-correct."""
+    mat = np.array([[tn, fp], [fn, tp]], dtype=int)
+    fig, ax = plt.subplots(figsize=(4, 3.6))
+    ax.imshow(mat, cmap="Blues")
+    ax.set_xticks([0, 1], labels=["pred wrong", "pred right"])
+    ax.set_yticks([0, 1], labels=["true wrong", "true right"])
+    ax.set_title(title, fontsize=10)
+    thresh = mat.max() / 2.0 if mat.max() else 0.0
+    for r in range(2):
+        for c in range(2):
+            ax.text(c, r, str(mat[r, c]), ha="center", va="center",
+                    color="white" if mat[r, c] > thresh else "black", fontsize=11)
+    _save(fig, path)
+
+
+def router_confusion_plot(y_true: list[str], y_pred: list[str], path: Path) -> None:
+    """Annotated confusion matrix of expected vs predicted route labels."""
+    labels = sorted(set(y_true) | set(y_pred))
+    idx = {lab: i for i, lab in enumerate(labels)}
+    mat = np.zeros((len(labels), len(labels)), dtype=int)
+    for t, p in zip(y_true, y_pred):
+        mat[idx[t], idx[p]] += 1
+    fig, ax = plt.subplots(figsize=(4.5, 4))
+    ax.imshow(mat, cmap="Blues")
+    ax.set_xticks(range(len(labels)), labels=labels, rotation=20)
+    ax.set_yticks(range(len(labels)), labels=labels)
+    ax.set(xlabel="predicted route", ylabel="expected route", title="Router confusion")
+    thresh = mat.max() / 2.0 if mat.max() else 0.0
+    for r in range(len(labels)):
+        for c in range(len(labels)):
+            ax.text(c, r, str(mat[r, c]), ha="center", va="center",
+                    color="white" if mat[r, c] > thresh else "black", fontsize=10)
+    _save(fig, path)

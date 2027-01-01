@@ -42,7 +42,9 @@ def test_relative_paths_resolve_from_the_config_folder():
 
 
 def test_posix_absolute_paths_are_kept_on_any_os():
-    assert load_config(CONFIGS / "colab.yaml")["paths"]["data"] == "/content/drive/MyDrive/FYDP_data"
+    paths = load_config(CONFIGS / "colab.yaml")["paths"]
+    assert paths["data"] == "/content/data"
+    assert paths["models"] == "/content/drive/MyDrive/FYDP_data/models"
 
 
 def test_lists_replace_so_synthetic_uses_only_mock_models():

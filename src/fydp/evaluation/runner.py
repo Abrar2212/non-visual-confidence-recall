@@ -10,6 +10,7 @@ import json
 import joblib
 import numpy as np
 import pandas as pd
+from sklearn.inspection import permutation_importance
 from sklearn.model_selection import GroupKFold
 
 from fydp.data.ground_truth import load_ground_truth
@@ -30,6 +31,24 @@ ROUTE_OF = {"location": "memory", "state": "memory", "person": "memory", "scene"
 
 def _names(cfg: dict) -> list[str]:
     return [m["name"] for m in cfg["models"]["answerers"]]
+
+
+def _to_md(df: pd.DataFrame) -> str:
+    """Render a DataFrame as a GitHub-flavored Markdown table (no optional tabulate dependency)."""
+    cols = [str(c) for c in df.columns]
+    fmt = lambda v: f"{v:.4f}" if isinstance(v, (float, np.floating)) and not np.isnan(v) else str(v)  # noqa: E731
+    lines = ["| " + " | ".join(cols) + " |", "| " + " | ".join(["---"] * len(cols)) + " |"]
+    for row in df.itertuples(index=False):
+        lines.append("| " + " | ".join(fmt(v) for v in row) + " |")
+    return "\n".join(lines) + "\n"
+
+
+def _feature_importance(est, X: np.ndarray, y: np.ndarray, seed: int) -> pd.DataFrame:
+    """Permutation importance (Brier loss drop) for any fitted classifier pipeline."""
+    imp = permutation_importance(est, X, y, scoring="neg_brier_score", n_repeats=10, random_state=seed)
+    df = pd.DataFrame({"feature": FEATURES, "importance_mean": imp.importances_mean,
+                       "importance_std": imp.importances_std})
+    return df.sort_values("importance_mean", ascending=False, kind="stable").reset_index(drop=True)
 
 
 def labelled_features(cfg: dict) -> pd.DataFrame:
@@ -82,12 +101,17 @@ def run_reliability(cfg: dict) -> pd.DataFrame:
         est, platt = fit_calibrated(*models[best], X, y, g, rc["inner_folds"])
         joblib.dump({"model": est, "platt": platt, "features": FEATURES, "means": df[FEATURES].mean().to_dict()},
                     paths.final_model(name))
+        _feature_importance(est, X, y, cfg["seed"]).to_csv(paths.p3() / f"feature_importance_{name}.csv", index=False)
         rows += mine
     matrix = pd.DataFrame(rows)
     matrix.to_csv(paths.p3() / "metrics_matrix.csv", index=False)
+    (paths.p3() / "metrics_matrix.md").write_text(_to_md(matrix), encoding="utf-8")
     initial = feats[feats.stage == "initial"]
-    initial.groupby(["model", "type"])["correct"].agg(["mean", "size"]).rename(
-        columns={"mean": "accuracy", "size": "n"}).reset_index().to_csv(paths.p3() / "accuracy_by_type.csv", index=False)
+    acc_by_type = initial.groupby(["model", "type"])["correct"].agg(["mean", "size"]).rename(
+        columns={"mean": "accuracy", "size": "n"}).reset_index()
+    acc_by_type.to_csv(paths.p3() / "accuracy_by_type.csv", index=False)
+    (paths.p3() / "accuracy_by_type.md").write_text(_to_md(acc_by_type), encoding="utf-8")
+    plots.accuracy_by_type_plot(acc_by_type, paths.p3() / "figures" / "accuracy_by_type.png")
     return matrix
 
 
@@ -164,6 +188,8 @@ def run_evaluation(cfg: dict) -> pd.DataFrame:
     paths, ev = Paths.from_config(cfg), cfg["evaluation"]
     gt = load_ground_truth(paths.ground_truth).set_index("question_id")
     rows = []
+    router_true: list[str] = []
+    router_pred: list[str] = []
     for name in _names(cfg):
         best = json.loads((paths.p3(name) / "best.json").read_text(encoding="utf-8"))["classifier"]
         oof = pd.read_csv(paths.p3(name) / "oof.csv", keep_default_na=False)
@@ -180,6 +206,7 @@ def run_evaluation(cfg: dict) -> pd.DataFrame:
         dec.to_csv(out / "decisions.csv", index=False)
         matrix = decision_matrix(dec)
         matrix.to_csv(out / "decision_matrix.csv", index=False)
+        (out / "decision_matrix.md").write_text(_to_md(matrix), encoding="utf-8")
         _examples(dec, feats).to_csv(out / "example_responses.csv", index=False)
 
         p, y = oof[f"p_{best}"].to_numpy(float), oof["correct"].to_numpy(int)
@@ -188,17 +215,28 @@ def run_evaluation(cfg: dict) -> pd.DataFrame:
                       for m in (ece, brier, auroc, aurc)]).to_csv(out / "bootstrap.csv", index=False)
         abl = run_ablations(feats, best, cfg)
         abl.to_csv(out / "ablations.csv", index=False)
+        (out / "ablations.md").write_text(_to_md(abl), encoding="utf-8")
 
+        conf = confusion(p, y)
         curves = {f"{best} (calibrated)": (p, y), "self-confidence (raw)": (oof["p_self_conf_raw"].to_numpy(float), y)}
         plots.reliability_diagram(curves, ev["ece_bins"], out / "figures" / "reliability.png")
         plots.risk_coverage_plot(curves, out / "figures" / "risk_coverage.png")
         plots.ablation_plot(abl, out / "figures" / "ablations.png")
         plots.decision_plot(matrix, out / "figures" / "decisions.png")
+        plots.confusion_matrix_plot(conf["tp"], conf["fp"], conf["tn"], conf["fn"],
+                                    f"{name} ({best})", out / "figures" / f"confusion_{name}.png")
 
         recs = load_answers(paths.answers(name))
-        router_ok = [r["route"] == ROUTE_OF[gt.loc[r["source_id"], "type"]] for r in recs]
+        r_true = [ROUTE_OF[gt.loc[r["source_id"], "type"]] for r in recs]
+        r_pred = [r["route"] for r in recs]
+        if not router_true:
+            router_true, router_pred = r_true, r_pred
+        router_ok = [p_ == t_ for p_, t_ in zip(r_pred, r_true)]
         rows.append({"answerer": name, "classifier": best, "tau_A": th.answer, "tau_Q": th.qualify,
-                     **reliance(dec), "router_accuracy": float(np.mean(router_ok)), **confusion(p, y)})
+                     **reliance(dec), "router_accuracy": float(np.mean(router_ok)), **conf})
     table = pd.DataFrame(rows)
     table.to_csv(paths.p4() / "summary.csv", index=False)
+    (paths.p4() / "reliance.md").write_text(_to_md(table), encoding="utf-8")
+    if router_true:
+        plots.router_confusion_plot(router_true, router_pred, paths.p4() / "figures" / "router_confusion.png")
     return table
